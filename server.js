@@ -801,6 +801,7 @@ app.post('/api/direction/parent-requests/:requestId/decision',requireRole('DIREC
 });
 
 function todayInSchoolTimezone() {
+  if(process.env.NODE_ENV==='test'&&schoolClockTestOverride)return schoolClockTestOverride.date;
   return new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Casablanca',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 }
 let schoolClockTestOverride=null;

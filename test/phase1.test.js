@@ -378,6 +378,7 @@ test('Phase 3: parents can explain only their own child absence and Direction de
 });
 
 test('Phase 3: correction remains append-only and Direction return approval is lesson specific', async () => {
+  setSchoolClockTestOverride({date:'2026-11-16',day:'Lundi',hour:8,minute:0,second:0,time:'08:00'});
   const directionCookie=await loginCookie(direction);
   const response=await apiCall('/api/direction/attendance/ATT-00002/corrections',directionCookie,{method:'POST',body:{status:'ABSENT',reason:'Feuille d’appel vérifiée par la Direction.'}});
   assert.equal(response.status,201);
@@ -392,6 +393,7 @@ test('Phase 3: correction remains append-only and Direction return approval is l
   assert.equal(db.prepare("SELECT status FROM entry_decisions WHERE decision_id='RET-002'").get().status,'AUTORISEE');
   assert.equal(db.prepare("SELECT COUNT(*) n FROM entry_decision_events WHERE decision_id='RET-002' AND source='LIVE'").get().n,1);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM attendance_authorizations').get().n,1);
+  setSchoolClockTestOverride(null);
 });
 
 test('Parent dashboard returns its linked child arrays and week-scoped attendance only', async () => {
