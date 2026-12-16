@@ -152,3 +152,30 @@ The requested previous-lesson PRESENT/ABSENT facts were not written. Local atten
   It failed before sketch compilation. Arduino CLI 1.5.1 reports access denied while traversing `%LOCALAPPDATA%\Arduino15\packages`; package setup also reports access denied creating `%LOCALAPPDATA%\Arduino15\tmp\package-*`. ACL inspection shows the sandbox principal has read/execute, not write, on Arduino15 paths. `%TEMP%` has Modify permission. The ESP32 3.3.11 platform directory exists, but the CLI cannot discover/use it in this sandbox. `packages` and `tmp` inspected as ordinary directories, not reparse points; CLI's symlink wording does not match those directory attributes. Build output in `build/smart_school_identity_final_20261216` is partial and lacks `SMART_CLASS_TCSF1.ino.bin`. Therefore this revision has no successful compile result and no flash/RAM usage figures.
 
 No hardware tests, upload, database write, attendance mutation, fingerprint operation, or full-flash diagnostic task change occurred. The next development step is to restore normal-user Arduino15 access or point Arduino CLI at a verified local package cache, then compile this exact source revision. Separately obtain valid Massar IDs, correct parent associations, and the exact lesson occurrence before preparing/applying the guarded database migration.
+
+## Attendance feedback and Supabase integration source review — 2026-12-16
+
+### What was established
+
+- `AttendanceResult` ordinals are `CONFIRMED=0`, `DUPLICATE=1`, `PENDING=2`, `REJECTED=3`, `UNAVAILABLE=4`. Earlier result 0/1 logs mean accepted/duplicate, respectively. The mock provider keeps an eight-entry RAM-only cache; it is suitable only for a simulation. Production duplicate protection uses the existing unique attendance key `(occurrence_id, student_id)` and a device/event UUID result row.
+- Current attendance is committed before prior-lesson absence feedback is processed. A previous absence does not reject current attendance; the returned `previous_status` controls a separate warning after confirmation.
+- The local migration and firmware define a dedicated Supabase Auth device account plus SECURITY INVOKER RPC under device-scoped RLS. The device has no teacher/direction role and uses no service-role key. The RPC writes the existing attendance schema and determines lesson/occurrence from the server timetable and Africa/Casablanca time.
+- No production Supabase connectivity has been verified: local environment only has placeholders, no verified remote student IDs/mappings or device Auth account. Migration is not deployed and no production write was made.
+- Direction view now listens for attendance inserts and refreshes dashboard or attendance/workflow data. Teacher and parent Realtime subscriptions pre-existed. Runtime subscription and live record refresh require authenticated backend verification.
+
+### Verification
+
+- Default fail-closed firmware build after the final UUID format-argument cast: exit 0; 943,260/1,310,720 bytes flash (71%), 50,168/327,680 bytes globals (15%), 277,512 free.
+- Configured Supabase code-path compile after the same final source change: exit 0; 1,082,996/1,310,720 bytes flash (82%), 53,280/327,680 bytes globals (16%), 274,400 free.
+- Default exact command: `arduino-cli --config-file "$env:USERPROFILE\.arduinoIDE\arduino-cli.yaml" compile --fqbn "esp32:esp32:esp32:UploadSpeed=115200" --libraries ".\build\smart_school_verification_libraries" --build-path ".\build\smart_school_attendance_final_default_20261216" ".\SMART_CLASS_TCSF1"` (invoked via installed Arduino CLI 1.5.1). Configured build used the same arguments/build path `smart_school_attendance_final_configured_20261216` and `--build-property 'compiler.cpp.extra_flags=-DSMART_DEVICE_CONFIGURED=1'`.
+- Latest host simulation: 32 passed, 0 failed, including all six event classes, precise pulse duration/order, prior absence acceptance, and duplicate protection.
+- `npm run check`: 23 passed, 0 failed. `npm run build:pages`, `npm run test:pages:static`, `npm run validate:workflows`: all passed. Static smoke explicitly does not exercise authenticated roles.
+- Build warning: cached LiquidCrystal I2C package advertises AVR architecture while compiling ESP32; build linked successfully.
+
+### Limits and next steps
+
+- Both final firmware configurations compiled after the UUID variadic-argument cast. Do not upload while the board is disconnected.
+- Provision a dedicated Auth user and class/device row, verify actual student UUIDs, map templates 1 and 2, provide project URL/publishable key and root CA, then deploy reviewed migration and run disposable Supabase/RLS/Realtime tests before enabling production mode.
+- Firmware currently has no durable offline queue. HTTPS submission/authentication is synchronous (up to 3.5 seconds per HTTP request); enrollment capture/removal waits are also blocking. A future queue requires persistence, retry/idempotency validation, and separate pending UI semantics.
+- Physical test remaining: station MAC after association, Wi-Fi reconnect, real fingerprint recognition, all buzzer/LED/LCD feedback, current lesson and previous absence behavior, duplicate scan, unavailable network behavior, and enrollment verification without deleting or overwriting occupied slots.
+- No upload, physical test, fingerprint command, hardware change, production data write, or full-flash diagnostic project change occurred.

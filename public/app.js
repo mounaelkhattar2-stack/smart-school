@@ -16,6 +16,7 @@ const drawerBackdrop = document.querySelector('#drawer-backdrop');
 const drawerContent = document.querySelector('#drawer-content');
 const dialog = document.querySelector('#decision-dialog');
 const state = { view:'dashboard', user:null, classes:[], subjects:[], timer:null, dialogRequest:null, dashboard:null, absenceOffset:0, roleLesson:null, roleDate:'', parentTab:'timetable', parentData:null, parentWeekStart:'' };
+let directionAttendanceChannel=null;
 
 function showTab(name) {
   const registering = name === 'register';
@@ -74,6 +75,15 @@ async function startAdmin(){
   try{const result=await directionQuery('/direction/classes');state.classes=result.classes||[];}catch{/* The page loader shows API errors. */}
   if(currentHash&&['dashboard','students','teachers','parents','classes','absences','timetable','requests','notifications','settings','accounts'].includes(currentHash))state.view=currentHash;
   loadView(state.view);
+  if(!directionAttendanceChannel&&window.smartSchoolSupabase){
+    directionAttendanceChannel=window.smartSchoolSupabase.channel('direction-attendance-live')
+      .on('postgres_changes',{event:'INSERT',schema:'public',table:'attendance'},()=>{
+        if(state.view==='dashboard')renderDashboard();
+        else if(state.view==='absences'){loadAbsenceRows();loadAttendanceWorkflows();}
+      })
+      .subscribe(status=>{if(['CHANNEL_ERROR','TIMED_OUT','CLOSED'].includes(status))showToast('Connexion aux mises à jour des présences interrompue. Reconnexion en cours…',false);});
+    window.addEventListener('pagehide',()=>{if(directionAttendanceChannel){window.smartSchoolSupabase.removeChannel(directionAttendanceChannel);directionAttendanceChannel=null;}},{once:true});
+  }
 }
 function loadView(view){setActiveView(view);history.replaceState(null,'',`${window.location.pathname}#/direction/${view}`);const renderers={dashboard:renderDashboard,students:renderStudents,teachers:renderTeachers,parents:renderParents,classes:renderClasses,absences:renderAbsences,timetable:renderTimetable,requests:renderRequests,notifications:renderNotifications,settings:renderSettings,accounts:renderAccounts};(renderers[view]||renderDashboard)();}
 

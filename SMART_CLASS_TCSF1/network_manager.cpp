@@ -13,8 +13,6 @@ void SchoolNetworkManager::begin(){
   configured_=true;
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
-  const String stationMac=WiFi.macAddress();
-  Serial.printf("Wi-Fi starting; ESP32 station MAC=%s\n",stationMac.c_str());
   WiFi.begin(SMART_WIFI_SSID,SMART_WIFI_PASSWORD);
   Serial.println("Wi-Fi connection attempt started; credentials hidden.");
   nextAttemptAt_=millis()+10000;
@@ -27,8 +25,9 @@ void SchoolNetworkManager::update(){
   if(WiFi.status()==WL_CONNECTED){
     if(!connectionReported_){
       connectionReported_=true;
+      const String stationMac=WiFi.macAddress();
       const String ip=WiFi.localIP().toString();
-      Serial.printf("Wi-Fi connected; IP=%s RSSI=%ld dBm\n",ip.c_str(),(long)WiFi.RSSI());
+      Serial.printf("Wi-Fi connected; ESP32 station MAC=%s IP=%s RSSI=%ld dBm\n",stationMac.c_str(),ip.c_str(),(long)WiFi.RSSI());
     }
     return;
   }

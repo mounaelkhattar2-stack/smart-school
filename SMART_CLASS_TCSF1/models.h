@@ -1,7 +1,7 @@
 #pragma once
 #include <Arduino.h>
 
-enum class ProviderMode : uint8_t { UNAVAILABLE, MOCK };
+enum class ProviderMode : uint8_t { UNAVAILABLE, MOCK, SUPABASE };
 enum class AttendanceResult : uint8_t { CONFIRMED, DUPLICATE, PENDING, REJECTED, UNAVAILABLE };
 enum class PreviousLessonStatus : uint8_t { UNKNOWN, ABSENT, NO_ABSENCE };
 

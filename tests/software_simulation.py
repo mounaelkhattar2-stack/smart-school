@@ -103,12 +103,13 @@ class MockWifiReconnect:
 
 class MockBuzzer:
     patterns={
-        "success":[(1,100),(0,80)],
-        "duplicate":[(1,80),(0,70),(1,80),(0,80)],
-        "unauthorized":[(1,90),(0,80),(1,90),(0,80),(1,90),(0,80)],
-        "previous_absence":[(1,300),(0,100),(1,100),(0,80)],
+        "success":[(1,130),(0,240),(1,130),(0,1)],
+        "duplicate":[(1,130),(0,1)],
+        "pending":[(1,130),(0,190),(1,130),(0,190),(1,130),(0,1)],
+        "unauthorized":[(1,620),(0,1)],
+        "previous_absence":[(0,500),(1,320),(0,240),(1,320),(0,1)],
         "enrollment":[(1,80),(0,70),(1,160),(0,80)],
-        "error":[(1,250),(0,100),(1,250),(0,100),(1,250),(0,80)],
+        "error":[(1,520),(0,250),(1,520),(0,250),(1,520),(0,1)],
     }
     def __init__(self, enabled): self.enabled=enabled; self.gpio=[]; self.events=[]
     def play(self, name):
@@ -144,6 +145,9 @@ def simulate_attendance(backend, template_id, occurrence, event_id, previous_sta
         return "recorded"
     if result == "duplicate":
         buzzer.play("duplicate")
+        return result
+    if result == "pending":
+        buzzer.play("pending")
         return result
     if result == "rejected_unknown":
         buzzer.play("unauthorized")
@@ -240,6 +244,12 @@ class ContractSimulations(unittest.TestCase):
         self.assertEqual(b.attend(2, 2026121401, "ev-c"), "simulated_confirmed")
         self.assertEqual(b.attend(5, 2026121401, "ev-d"), "rejected_unknown")
         self.assertIn("!strcmp(eventIds_[i],event)", (FW / "backend_manager.cpp").read_text())
+        models=(FW/"models.h").read_text()
+        self.assertIn("CONFIRMED, DUPLICATE, PENDING, REJECTED, UNAVAILABLE",models)
+        ino=(FW/"SMART_CLASS_TCSF1.ino").read_text()
+        self.assertIn('return "CONFIRMED"',ino)
+        self.assertIn('return "DUPLICATE"',ino)
+        self.assertIn('Attendance result=%s (%u)',ino)
 
     def test_mock_attendance_is_not_persistent_and_new_day_is_new_occurrence(self):
         b = MockBackend()
@@ -247,7 +257,7 @@ class ContractSimulations(unittest.TestCase):
         self.assertEqual(b.attend(1, 2026121501, "ev-b"), "simulated_confirmed")
         reboot = MockBackend()
         self.assertEqual(reboot.events, {})
-        self.assertIn("No attendance, identity, timetable, or absence record is written to NVS", (FW / "README.md").read_text())
+        self.assertIn("Mock timetable and RAM-only records are not school data", (FW / "README.md").read_text())
 
     def test_example_schedule_current_upcoming_and_gaps(self):
         self.assertEqual(MockSchedule.current_or_next(480)[0], 0)
@@ -308,10 +318,11 @@ class ContractSimulations(unittest.TestCase):
         self.assertNotIn("digitalWrite(BUZZER_PIN", disabled)
         for pattern in ("SUCCESS", "DUPLICATE", "UNAUTHORIZED", "PREVIOUS_ABSENCE", "ENROLLMENT", "ERROR"):
             self.assertIn(f"BuzzerPattern::{pattern}", hw)
+        self.assertIn("BuzzerPattern::PENDING", hw)
         active=MockBuzzer(True)
         for name in active.patterns: active.play(name)
-        self.assertEqual(len(active.gpio), 26)
-        self.assertEqual(len({tuple(p) for p in active.patterns.values()}), 6)
+        self.assertEqual(len(active.gpio), 29)
+        self.assertEqual(len({tuple(p) for p in active.patterns.values()}), 7)
         disabled=MockBuzzer(False)
         for name in disabled.patterns: disabled.play(name)
         self.assertEqual(disabled.gpio, [])
@@ -355,6 +366,28 @@ class ContractSimulations(unittest.TestCase):
         source = (FW / "SMART_CLASS_TCSF1.ino").read_text()
         self.assertLess(source.index("AttendanceReply reply=attendance.record"),
                         source.index("if(reply.result==AttendanceResult::CONFIRMED&&reply.previousLesson==PreviousLessonStatus::ABSENT)"))
+
+    def test_attendance_sound_counts_and_durations_match_acceptance_semantics(self):
+        b=MockBuzzer(True)
+        self.assertEqual(simulate_event("attendance_success",b),"recorded")
+        self.assertEqual([d for on,d in b.gpio if on],[130,130])
+        b.gpio.clear();simulate_event("duplicate_attendance",b)
+        self.assertEqual([d for on,d in b.gpio if on],[130])
+        b.gpio.clear();b.play("pending")
+        self.assertEqual([d for on,d in b.gpio if on],[130,130,130])
+        b.gpio.clear();simulate_event("unknown_fingerprint",b)
+        self.assertEqual([d for on,d in b.gpio if on],[620])
+        b.gpio.clear();simulate_event("hardware_backend_error",b)
+        self.assertEqual([d for on,d in b.gpio if on],[520,520,520])
+        source=(FW/"hardware.cpp").read_text()
+        self.assertIn("successMs[] = {130, 240, 130, 1}",source)
+        self.assertIn("duplicateMs[] = {130, 1}",source)
+        self.assertIn("pendingMs[] = {130, 190, 130, 190, 130, 1}",source)
+        self.assertIn("unauthorizedMs[] = {620, 1}",source)
+        self.assertIn("errorMs[] = {520, 250, 520, 250, 520, 1}",source)
+        b.gpio.clear();simulate_event("attendance_success",b,previous_absent=True)
+        self.assertEqual(b.gpio[:4],[(1,130),(0,240),(1,130),(0,1)])
+        self.assertEqual(b.gpio[4:],[(0,500),(1,320),(0,240),(1,320),(0,1)])
 
     def test_yasser_prior_absence_still_records_now_and_duplicate_stays_distinct(self):
         backend = MockBackend()
@@ -402,13 +435,14 @@ class ContractSimulations(unittest.TestCase):
         backend = (FW / "backend_manager.cpp").read_text()
         self.assertIn("(void)networkAvailable", backend)
         self.assertIn("BACKEND_MODE_MOCK", backend)
-        self.assertIn('Wi-Fi connected; IP=%s RSSI=%ld dBm', source)
-        self.assertIn('ESP32 station MAC=%s', source)
+        self.assertIn('Wi-Fi connected; ESP32 station MAC=%s IP=%s RSSI=%ld dBm', source)
+        self.assertLess(source.index('WiFi.status()==WL_CONNECTED'),source.index('WiFi.macAddress()'))
         self.assertNotIn('Serial.printf("Wi-Fi password', source)
         self.assertIn("/SMART_CLASS_TCSF1/secrets.h", (ROOT / ".gitignore").read_text())
         self.assertTrue((FW / "secrets.example.h").exists())
         self.assertIn('#include "secrets.h"', (FW / "config.h").read_text())
-        self.assertIn('BACKEND_MODE_MOCK 1', (FW / "config.h").read_text())
+        self.assertIn('BACKEND_MODE_MOCK 0', (FW / "config.h").read_text())
+        self.assertIn('SMART_DEVICE_CONFIGURED 0', (FW / "config.h").read_text())
 
     def test_lcd_scrolls_long_text_and_handles_french_accents(self):
         dm = (FW / "display_manager.cpp").read_text()
@@ -461,7 +495,7 @@ class ContractSimulations(unittest.TestCase):
         for message in ("INSCRIPTION", "POSEZ VOTRE DOIGT", "RETIREZ LE DOIGT",
                         "REPOSEZ LE DOIGT", "INSCRIPTION OK", "Bonjour %s",
                         "ABSENT: VOIR DIR.", "Entrez", "EMPREINTE",
-                        "PRESENCE DEJA", "SERVEUR INDISP.", "AUCUN COURS PREVU",
+                        "DEJA ENREGISTRE", "SERVEUR INDISP.", "AUCUN COURS PREVU",
                         "HORLOGE A REGLER", "MODE TEST HORS LIGNE"):
             self.assertIn(message, ino + (FW / "backend_manager.cpp").read_text())
         display = (FW / "display_manager.cpp").read_text()
@@ -472,9 +506,34 @@ class ContractSimulations(unittest.TestCase):
         readme = (FW / "README.md").read_text()
         api = (ROOT / "docs/SMART_SCHOOL_DEVICE_API.md").read_text()
         self.assertIn("service-role key", readme)
-        self.assertIn("no fingerprint-slot mapping", api.lower())
+        self.assertIn("device_submit_fingerprint_attendance", api)
         self.assertIn("BACKEND_MODE_MOCK=1", readme)
         self.assertNotIn("service_role", "".join(p.read_text(errors="ignore") for p in FW.glob("*.*")))
+
+    def test_authenticated_device_rpc_is_scoped_by_rls_and_occurrence_idempotency(self):
+        migration=(ROOT/"supabase/migrations/20261216000100_fingerprint_device_attendance.sql").read_text()
+        base=(ROOT/"supabase/migrations/20261112000100_school_schema.sql").read_text()
+        backend=(FW/"backend_manager.cpp").read_text()
+        self.assertIn("auth_user_id uuid unique references auth.users(id)",migration)
+        self.assertIn("security invoker",migration)
+        self.assertIn("auth_user_id=(select auth.uid())",migration)
+        self.assertIn("grant execute on function public.device_submit_fingerprint_attendance(text,smallint,uuid) to authenticated",migration)
+        self.assertNotIn("to service_role",migration)
+        self.assertIn("unique(occurrence_id,student_id)",base)
+        self.assertIn("on conflict(occurrence_id,student_id) do nothing",migration)
+        self.assertIn("event_key := p_device_id || ':' || p_event_id::text",migration)
+        self.assertIn("Africa/Casablanca",migration)
+        self.assertIn("/auth/v1/token?grant_type=password",backend)
+        self.assertIn("/rest/v1/rpc/device_submit_fingerprint_attendance",backend)
+        self.assertNotIn("service_role",backend)
+        self.assertIn("BACKEND=INDISPONIBLE",backend)
+
+    def test_direction_dashboard_and_attendance_views_refresh_from_realtime(self):
+        app=(ROOT/"public/app.js").read_text()
+        self.assertIn("channel('direction-attendance-live')",app)
+        self.assertIn("table:'attendance'",app)
+        self.assertIn("if(state.view==='dashboard')renderDashboard()",app)
+        self.assertIn("else if(state.view==='absences'){loadAbsenceRows();loadAttendanceWorkflows();}",app)
 
     def test_no_local_nvs_attendance_or_fake_absence_policy(self):
         ino = (FW / "SMART_CLASS_TCSF1.ino").read_text()
@@ -485,15 +544,15 @@ class ContractSimulations(unittest.TestCase):
         self.assertIn("PreviousLessonStatus::UNKNOWN", bm)
         self.assertIn("occurrenceKeys_", bm)
         self.assertIn("reply.result==AttendanceResult::CONFIRMED&&reply.previousLesson==PreviousLessonStatus::ABSENT", ino)
-        self.assertNotIn("PreviousLessonStatus::ABSENT", bm)
+        self.assertIn('previous=="ABSENT"?PreviousLessonStatus::ABSENT', bm)
 
     def test_identity_slots_and_previous_absence_do_not_reject_current_attendance(self):
         bm = (FW / "backend_manager.cpp").read_text()
         ino = (FW / "SMART_CLASS_TCSF1.ino").read_text()
         self.assertIn('if(!strcmp(s,"ME")) enrollment_={true,1,"MOCK-MARZAK","Marzak"}', bm)
         self.assertIn('else if(!strcmp(s,"YASSER")) enrollment_={true,2,"MOCK-YASSER","Yasser"}', bm)
-        self.assertIn('if(id==1)out={1,"MOCK-MARZAK","Marzak",true}', bm)
-        self.assertIn('else if(id==2)out={2,"MOCK-YASSER","Yasser",true}', bm)
+        self.assertIn('out={1,mode_==ProviderMode::MOCK?"MOCK-MARZAK":"SERVER-RESOLVED","Marzak",true}', bm)
+        self.assertIn('out={2,mode_==ProviderMode::MOCK?"MOCK-YASSER":"SERVER-RESOLVED","Yasser",true}', bm)
         confirmed = ino.index("case AttendanceResult::CONFIRMED")
         warning = ino.index("if(reply.result==AttendanceResult::CONFIRMED&&reply.previousLesson==PreviousLessonStatus::ABSENT)")
         self.assertLess(confirmed, warning)

@@ -29,6 +29,28 @@ static EnrollmentRequest pending={false,0,nullptr,nullptr};
 static uint8_t armedDeleteId=0;
 static uint32_t deleteArmedAt=0;
 
+static const char *attendanceResultName(AttendanceResult result){
+  switch(result){
+    case AttendanceResult::CONFIRMED:return "CONFIRMED";
+    case AttendanceResult::DUPLICATE:return "DUPLICATE";
+    case AttendanceResult::PENDING:return "PENDING";
+    case AttendanceResult::REJECTED:return "REJECTED";
+    default:return "UNAVAILABLE";
+  }
+}
+
+static void createEventId(char *out,size_t size){
+  uint8_t raw[16];
+  for(uint8_t i=0;i<16;i+=4){const uint32_t word=esp_random();memcpy(raw+i,&word,4);}
+  raw[6]=(raw[6]&0x0f)|0x40;
+  raw[8]=(raw[8]&0x3f)|0x80;
+  snprintf(out,size,"%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+    (unsigned)raw[0],(unsigned)raw[1],(unsigned)raw[2],(unsigned)raw[3],
+    (unsigned)raw[4],(unsigned)raw[5],(unsigned)raw[6],(unsigned)raw[7],
+    (unsigned)raw[8],(unsigned)raw[9],(unsigned)raw[10],(unsigned)raw[11],
+    (unsigned)raw[12],(unsigned)raw[13],(unsigned)raw[14],(unsigned)raw[15]);
+}
+
 static void showEnrollProgress(FingerprintProgress p,uint8_t id){
   switch(p){
     case FingerprintProgress::FIRST_CAPTURE: display.displaySetEnrollmentScreen(LCD_ENROLL_FIRST,"INSCRIPTION","POSEZ VOTRE DOIGT");break;
@@ -41,12 +63,18 @@ static void showEnrollProgress(FingerprintProgress p,uint8_t id){
 
 static void showIdle(){
   if(!display.ready())return;
+#if BACKEND_MODE_MOCK
   if(!rtc.ready()){display.displayShowIdle("HORLOGE A REGLER",backend.modeLabelFrench());return;}
   DateTime now=rtc.now();static const char *days[]={"Dim","Lun","Mar","Mer","Jeu","Ven","Sam"};
   char row1[32];snprintf(row1,sizeof(row1),"%s %02u/%02u %02u:%02u",days[now.dayOfTheWeek()],now.day(),now.month(),now.hour(),now.minute());
   Lesson lesson;uint8_t idx=0;char row2[48];
   if(schedule.getCurrentOrNext(now,lesson,idx))snprintf(row2,sizeof(row2),"%s %02uh%02u",lesson.subject,lesson.endMinute/60,lesson.endMinute%60);
   else snprintf(row2,sizeof(row2),"AUCUN COURS PREVU");
+#else
+  char row1[32];char row2[48];
+  snprintf(row1,sizeof(row1),"SMART SCHOOL");
+  snprintf(row2,sizeof(row2),"COURS: VERIF. SERV.");
+#endif
   display.displayShowIdle(row1,row2);
 }
 
@@ -54,18 +82,23 @@ static void finishFeedback(bool success){hardware.setLeds(success,!success);hard
 static void attendanceAction(uint16_t templateId){
   StudentRecord student{};
   if(!backend.resolveTemplate(templateId,student)){Serial.printf("Unknown/unmapped sensor template %u; no identity assigned.\n",templateId);display.displayShowMessage("EMPREINTE","INCONNUE",LCD_REJECTED);hardware.buzzerUnauthorized();finishFeedback(false);return;}
+  uint32_t occurrence=0;
+#if BACKEND_MODE_MOCK
   if(!rtc.ready()){display.displayShowMessage("HORLOGE A REGLER","PRESENCE NON SAUV.",LCD_ERROR);hardware.buzzerError();finishFeedback(false);return;}
   DateTime now=rtc.now();Lesson lesson;uint8_t lessonIndex=0;
   if(!schedule.getCurrentOrNext(now,lesson,lessonIndex)||now.hour()*60+now.minute()>=lesson.endMinute){display.displayShowMessage("AUCUN COURS","PRESENCE NON SAUV.",LCD_ERROR);hardware.buzzerError();finishFeedback(false);return;}
   if(now.hour()*60+now.minute()<lesson.startMinute){display.displayShowMessage("COURS PAS COMMENCE","PRESENCE NON SAUV.",LCD_MESSAGE);hardware.setLeds(false,false);lastEventAt=millis();return;}
-  const uint32_t occurrence=schedule.occurrenceKey(rtc.dateKey(),lessonIndex);
-  char event[48];snprintf(event,sizeof(event),"%08lx-%08lx-%08lx",(unsigned long)esp_random(),(unsigned long)millis(),(unsigned long)occurrence);
+#if BACKEND_MODE_MOCK
+  occurrence=schedule.occurrenceKey(rtc.dateKey(),lessonIndex);
+#endif
+#endif
+  char event[37];createEventId(event,sizeof(event));
   AttendanceReply reply=attendance.record(student,occurrence,event);
-  Serial.printf("Attendance result=%u student=%s class=%s event=%s mode=%s\n",(unsigned)reply.result,student.studentKey,CLASS_ID,event,backend.modeLabelFrench());
+  Serial.printf("Attendance result=%s (%u) student=%s class=%s event=%s mode=%s\n",attendanceResultName(reply.result),(unsigned)reply.result,student.studentKey,CLASS_ID,event,backend.modeLabelFrench());
   switch(reply.result){
     case AttendanceResult::CONFIRMED:{char greeting[32];snprintf(greeting,sizeof(greeting),"Bonjour %s",student.displayName);display.displayShowMessage(greeting,"Entrez",LCD_SUCCESS);hardware.buzzerSuccess();finishFeedback(true);break;}
-    case AttendanceResult::DUPLICATE: display.displayShowMessage("PRESENCE DEJA","SAISIE (TEST)",LCD_DUPLICATE);hardware.buzzerDuplicate();finishFeedback(true);break;
-    case AttendanceResult::PENDING: display.displayShowMessage("PRESENCE EN ATTENTE","NON CONFIRMEE",LCD_MESSAGE);finishFeedback(false);break;
+    case AttendanceResult::DUPLICATE: display.displayShowMessage("DEJA ENREGISTRE","COURS ACTUEL",LCD_DUPLICATE);Serial.println("ALREADY_RECORDED: ce cours ne sera pas recompte.");hardware.buzzerDuplicate();finishFeedback(true);break;
+    case AttendanceResult::PENDING: display.displayShowMessage("EN ATTENTE SYNC","NON CONFIRMEE",LCD_MESSAGE);Serial.println("PENDING: enregistrement local en attente de synchronisation, non confirme par Supabase.");hardware.buzzerPending();finishFeedback(false);break;
     case AttendanceResult::REJECTED: display.displayShowMessage("PRESENCE REFUSEE","VOIR SITE WEB",LCD_REJECTED);hardware.buzzerUnauthorized();finishFeedback(false);break;
     default: display.displayShowMessage("SERVEUR INDISP.","NON CONFIRMEE",LCD_ERROR);hardware.buzzerError();finishFeedback(false);break;
   }

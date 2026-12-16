@@ -7,6 +7,7 @@ class Hardware {
   void setLeds(bool green, bool red);
   void buzzerSuccess();
   void buzzerDuplicate();
+  void buzzerPending();
   void buzzerUnauthorized();
   void buzzerPreviousAbsence();
   void buzzerEnrollmentSuccess();
@@ -27,7 +28,7 @@ class Hardware {
     void update();
     bool takePress();
   } enroll_, reserved_;
-  enum class BuzzerPattern : uint8_t { NONE, SUCCESS, DUPLICATE, UNAUTHORIZED, PREVIOUS_ABSENCE, ENROLLMENT, ERROR };
+  enum class BuzzerPattern : uint8_t { NONE, SUCCESS, DUPLICATE, PENDING, UNAUTHORIZED, PREVIOUS_ABSENCE, ENROLLMENT, ERROR };
   BuzzerPattern buzzerPattern_ = BuzzerPattern::NONE;
   BuzzerPattern queuedBuzzerPattern_ = BuzzerPattern::NONE;
   uint8_t buzzerStep_ = 0;
