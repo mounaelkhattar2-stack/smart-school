@@ -179,3 +179,32 @@ No hardware tests, upload, database write, attendance mutation, fingerprint oper
 - Firmware currently has no durable offline queue. HTTPS submission/authentication is synchronous (up to 3.5 seconds per HTTP request); enrollment capture/removal waits are also blocking. A future queue requires persistence, retry/idempotency validation, and separate pending UI semantics.
 - Physical test remaining: station MAC after association, Wi-Fi reconnect, real fingerprint recognition, all buzzer/LED/LCD feedback, current lesson and previous absence behavior, duplicate scan, unavailable network behavior, and enrollment verification without deleting or overwriting occupied slots.
 - No upload, physical test, fingerprint command, hardware change, production data write, or full-flash diagnostic project change occurred.
+
+## MVP live-service audit — 2026-12-16
+
+### Local state verified
+
+- Current remote-tracking branch is `supabase-migration` at `a8c69e84200433a272a8ca71e8da2a4fcf314583`. GitHub Actions run 49798030257 reported success for tests, static site build, smoke checks, artifact upload, and GitHub Pages deployment. The Pages deployment does not validate a live Supabase connection.
+- Local SQLite contains the two active target students with preserved IDs/positions. Siham and Lina remain separate inactive archive records with their historical attendance and original parent records. The active Marzak and Yasser rows have zero parent rows; no archive parent was reassigned.
+- Local SQLite has 1 active Direction user, 20 active teacher users, and 45 parent users. The local 30-row active TCSF1 timetable references 14 distinct teacher IDs. Remote account truth is unknown, and the intended two teacher IDs cannot be identified from this local fixture alone.
+- `SMART_CLASS_TCSF1/secrets.h` contains Wi-Fi values only; no device account credentials/configuration or template mappings are present. Firmware remains fail-closed (`BACKEND_MODE_MOCK=0`, `SMART_DEVICE_CONFIGURED=0`).
+
+### Supabase connectivity diagnosis
+
+- `.env` has non-placeholder project/API/database settings, all redacted. Project ref matches `.env`, checked-in project config, website URL and DB pooler username.
+- Independent public DNS-over-HTTPS confirms the configured API host returns `NXDOMAIN` (rcode 3, no A records). This is not a local resolver-only failure.
+- Initial Postgres error was caused by the checker treating a local CA file path as certificate contents. Corrected that: the configured CA path exists and contains Supabase Root 2021 CA. Downloaded the public CA from Supabase's distribution and verified SHA-256 fingerprint equals the root in the pooler's presented chain. With `rejectUnauthorized:true`, Postgres TLS succeeded, then pooler returned `XX000 (ENOTFOUND) tenant/user postgres.<configured-ref> not found`.
+- No database query ran after authentication; there was no remote roster, policy, migration, timetable, attendance, or parent-link read. No auth request, data write, migration, account creation, or attendance submission was attempted. No certificate verification was weakened.
+
+### Acceptance test status
+
+- Device firmware compiles in default and Supabase-path configurations (recorded in prior build logs); the device account is not configured and the backend endpoint is unavailable.
+- Direction/teacher/parent pages have source-level attendance Realtime support, and Direction refresh wiring was added in the prior commit. Only CI static/page checks were confirmed; no authenticated live subscription was possible.
+- The current firmware RPC path uses the server timetable and occurrence logic, and the migration source defines duplicate/idempotency guards. These are not deployed or run against the remote database.
+- Full test steps 1–11 were **not** performed: no live Supabase write, no successful display check, no teacher or parent account session check, no live Realtime delivery, and no physical scan. Do not claim the MVP acceptance test or production integration passed.
+
+### Required unblock
+
+- Restore the Supabase project at the configured ref or configure an active project URL/ref with its matching pooler credentials. Then verify actual remote student IDs, parent relationships and staff accounts; provision a least-privilege device Auth identity and template mappings; deploy the reviewed migration; run disposable authenticated/RLS/Realtime/idempotency tests; and complete the two physical student scans when the board is available.
+- Before linking parent access, provide/verify actual parent account IDs for the two active replacement students. The existing archived parent accounts must remain with archived students unless verified. Identify the intended two teacher account IDs if only two should receive TCSF1 access.
+- No production data, account or firmware was changed during this audit. The ESP32 remains disconnected.

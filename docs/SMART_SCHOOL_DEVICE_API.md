@@ -22,7 +22,7 @@ The teacher and parent pages already subscribe to Supabase Realtime. Direction n
 
 ## Not deployed or production-verified
 
-The local `.env` contains placeholder values. There is no working Supabase secret/database password or confirmed remote student IDs in the workspace. This migration has not been applied, the RPC has not been exercised against Supabase, the device user/mappings do not yet exist, and there has been no production attendance write or website refresh test. The ESP32 is disconnected and firmware has not been uploaded.
+The ignored local `.env` contains configured API and database settings, and `SMART_CLASS_TCSF1/secrets.h` contains Wi-Fi credentials. However, the configured project API hostname currently returns public DNS `NXDOMAIN`. The database pooler presents a Supabase certificate chain; after verifying TLS with the published Supabase root CA (fingerprint matched), it rejects the configured project tenant/user as not found. No database query was run, so remote student IDs, parent links, RPC/migration state and policies could not be confirmed. The migration has not been applied, the device Auth user/mappings are not provisioned locally, no production attendance write was made, and no live website refresh was tested. The ESP32 is disconnected and firmware has not been uploaded.
 
 ## Provisioning before enabling the device
 
