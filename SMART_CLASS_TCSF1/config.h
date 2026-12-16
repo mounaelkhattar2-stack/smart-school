@@ -1,6 +1,10 @@
 #pragma once
 #include <Arduino.h>
 
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
+
 // Existing recorded wiring; LED colors are labels from the inventory, not physically verified.
 #define I2C_SDA_PIN 21
 #define I2C_SCL_PIN 22

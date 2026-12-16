@@ -42,7 +42,10 @@ test.before(async () => {
   ({ app, db, findActiveLesson, setSchoolClockTestOverride } = require('../server'));
   direction = credentialById.get('DIR-001');
   teacherRecord = db.prepare("SELECT login_id FROM users WHERE role='TEACHER' LIMIT 1").get();
-  approvedParent = db.prepare("SELECT login_id FROM users WHERE role='PARENT' LIMIT 1").get();
+  approvedParent = db.prepare(`SELECT u.login_id FROM users u JOIN students s ON s.student_id=u.student_id
+    WHERE u.role='PARENT' AND s.status='Actif' AND EXISTS(SELECT 1 FROM attendance a WHERE a.student_id=s.student_id AND a.status='ABSENT')
+      AND NOT EXISTS(SELECT 1 FROM entry_holds h WHERE h.student_id=s.student_id AND h.status='ACTIVE')
+      AND u.login_id<>? ORDER BY u.login_id LIMIT 1`).get(credentialById.get('F26099088').identifiant);
   pendingParent = db.prepare("SELECT login_id FROM parents WHERE registration_status='EN_ATTENTE' LIMIT 1").get();
   server = app.listen(0,'127.0.0.1');
   await new Promise((resolve,reject)=>{
@@ -76,7 +79,9 @@ test.after(async () => {
 
 test('imports all supplied record groups and preserves initial attendance states', () => {
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM classes').get().n,5);
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM students').get().n,50);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM students').get().n,52);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM students WHERE status='Actif'").get().n,50);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM students WHERE provenance='IDENTITY_ARCHIVE_BEFORE_REPLACEMENT'").get().n,2);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM parents').get().n,50);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM teachers').get().n,20);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM lessons').get().n,270);
@@ -88,7 +93,7 @@ test('imports all supplied record groups and preserves initial attendance states
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM attendance').get().n,1200);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM attendance WHERE status='NOT_RECORDED'").get().n,56);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM attendance_corrections').get().n,1);
-  assert.equal(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version,5);
+  assert.equal(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version,6);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM attendance_authorizations').get().n,0);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM attendance WHERE student_id IS NOT NULL AND lesson_id IS NOT NULL').get().n,1200);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM absence_explanations WHERE attendance_id IS NOT NULL').get().n,4);
@@ -104,6 +109,35 @@ test('imports all supplied record groups and preserves initial attendance states
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='attendance_demo'").get().n,0);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM users WHERE password_hash LIKE '$2%'").get().n,66);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM parent_registration_requests WHERE password_hash LIKE '$2%'").get().n,5);
+});
+
+test('TCSF1 identity replacement preserves old history and parent links in inactive archives', async () => {
+  const expected=[
+    ['ELV-TCSF1-01','ARCHIVE-ELV-TCSF1-01','Mohamed Amine Marzak','PENDING-TCSF1-01',1,'Siham El Mansouri'],
+    ['ELV-TCSF1-02','ARCHIVE-ELV-TCSF1-02','Yasser','PENDING-TCSF1-02',2,'Lina El Idrissi']
+  ];
+  for(const [studentId,archiveId,newName,pendingMassar,number,oldName] of expected){
+    const active=db.prepare('SELECT * FROM students WHERE student_id=?').get(studentId);
+    const archived=db.prepare('SELECT * FROM students WHERE student_id=?').get(archiveId);
+    assert.equal(active.full_name,newName);assert.equal(active.massar_id,pendingMassar);assert.equal(active.class_id,'TCSF1');assert.equal(active.class_number,number);assert.equal(active.status,'Actif');
+    assert.equal(active.parent_id,null);assert.equal(active.parent_name,null);assert.equal(active.parent_phone,null);assert.equal(active.parent_email,null);
+    assert.equal(active.provenance,'IDENTITY_REPLACEMENT_PENDING_VERIFICATION');
+    assert.equal(archived.full_name,oldName);assert.equal(archived.status,'Inactif');assert.equal(archived.class_number,number);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM attendance WHERE student_id=?').get(archiveId).n,24);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM attendance WHERE student_id=?').get(studentId).n,0);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM parents WHERE student_id=?').get(archiveId).n,1);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM parents WHERE student_id=?').get(studentId).n,0);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM users WHERE student_id=? AND role=\'PARENT\'').get(archiveId).n,1);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM student_identity_archives WHERE source_student_id=? AND archive_student_id=? AND replacement_student_id=?').get(studentId,archiveId,studentId).n,1);
+    assert.ok(db.prepare('SELECT COUNT(*) n FROM attendance WHERE student_id=? AND student_name=?').get(archiveId,oldName).n>0);
+  }
+  const cookie=await loginCookie(direction);
+  const roster=await(await apiCall('/api/direction/students?class_id=TCSF1',cookie)).json();
+  assert.equal(roster.students.length,10);
+  assert.deepEqual(roster.students.filter(s=>s.class_number<=2).map(s=>s.full_name),['Mohamed Amine Marzak','Yasser']);
+  assert.ok(!roster.students.some(s=>['Siham El Mansouri','Lina El Idrissi'].includes(s.full_name)));
+  const classRoster=await(await apiCall('/api/direction/classes/TCSF1',cookie)).json();
+  assert.equal(classRoster.students.length,10);
 });
 
 test('Direction login creates a SQLite session and exposes aggregate data only to Direction', async () => {
@@ -356,7 +390,8 @@ test('Phase 3: parents can explain only their own child absence and Direction de
   assert.equal((await apiCall(`/api/absence-explanation-documents/${document.doc_id}`,await loginCookie(credentialById.get(otherLogin)))).status,403);
   assert.equal((await apiCall(`/api/absence-explanation-documents/${document.doc_id}`,null)).status,401);
   assert.equal((await apiCall(`/api/parent/attendance/${ownAttendance}/explanations`,parentCookie,{method:'POST',body:{reason:'Deuxième demande.'}})).status,409);
-  assert.equal((await apiCall('/api/parent/attendance/ATT-00003/explanations',parentCookie,{method:'POST',body:{reason:'Absence de l’autre enfant.'}})).status,404);
+  const anotherChildAttendance=db.prepare('SELECT attendance_id FROM attendance WHERE student_id<>? LIMIT 1').get(linkedStudent).attendance_id;
+  assert.equal((await apiCall(`/api/parent/attendance/${anotherChildAttendance}/explanations`,parentCookie,{method:'POST',body:{reason:'Absence de l’autre enfant.'}})).status,404);
   const directionCookie=await loginCookie(direction),explanationId=ownExplanation.explanation_id;
   const directionQueue=await apiCall('/api/direction/absence-explanations?status=EN_ATTENTE',directionCookie);assert.equal(directionQueue.status,200);assert.ok((await directionQueue.json()).documents.some(d=>d.doc_id===document.doc_id));
   assert.equal((await apiCall(`/api/direction/absence-explanations/${explanationId}/decision`,null,{method:'POST',body:{decision:'APPROUVEE'}})).status,401);

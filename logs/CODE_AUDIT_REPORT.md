@@ -3,6 +3,42 @@
 **Date:** 2026-12-15
 **Scope:** Active modular firmware in `SMART_CLASS_TCSF1/`, its host simulation, and its build attempt. No upload, flash erase, LittleFS operation, NVS mutation, fingerprint deletion, or Supabase production operation was performed. The user reports the GPIO27 buzzer works physically; this audit did not repeat that test.
 
+## Offline master-task verification — 2026-12-15
+
+**Final compilation correction:** the initial sandbox build failed on Arduino15 permissions, but the normal-access retry succeeded. Current source, default buzzer enabled: **PASS**, Arduino CLI 1.5.1 / ESP32 core 3.3.11, exit code 0. Flash 943,676/1,310,720 bytes (71%); global RAM 48,120/327,680 bytes (14%), 279,560 bytes remaining. The only warning is LiquidCrystal I2C AVR architecture metadata on ESP32. Full transcript: `logs/MASTER_BUILD_ATTEMPT_20261215.log`. This supersedes the “not compiled” wording later in this audit section. No hardware behavior is implied.
+
+### Verified local data changes
+
+The explicit authorization to replace the two existing TCSF1 students was applied to the local SQLite database through schema migration 6. Existing IDs are reused: `ELV-TCSF1-01` is now active Mohamed Amine Marzak (position 1) and `ELV-TCSF1-02` is now active Yasser (position 2). The old Siham and Lina identities are inactive archive records. Their existing attendance (24 records each), parent records, and parent accounts remain associated with the archived identities, while attendance snapshots retain their original names. Active TCSF1 roster queries exclude the archived identities. Database foreign-key and integrity checks passed. A consistent pre-migration backup is stored locally at `backups/smart-class-before-tcsf1-identity-20261215.sqlite` and must not be committed or published.
+
+Verified Massar IDs and correct parent-to-replacement relationships were not available. The two new active rows therefore have explicit pending-verification Massar placeholders and no parent association; no old parent name or contact was copied. The replacement must not be considered production-verified until these missing values are supplied and checked. The requested PRESENT/ABSENT statuses were not written: the exact previous lesson occurrence was not identified. The mock scenario tests inject Marzak PRESENT and Yasser ABSENT as separate prior-session states, record current attendance for both, and then produce the separate Yasser absence warning.
+
+No remote Supabase or Pages database was read/written successfully. No live change is claimed.
+
+### Firmware configuration and build status
+
+Wi-Fi configuration now reads the local ignored `SMART_CLASS_TCSF1/secrets.h`; the tracked `secrets.example.h` contains placeholders only. The supplied credential remains untracked and was not included in this report or source history. Station MAC/IP/RSSI logging is source-reviewed only. The ESP32 is disconnected, so no Wi-Fi association or runtime network value has been verified. Backend mode remains MOCK, and the device has no production-authenticated attendance endpoint.
+
+The requested default compile was attempted with buzzer enabled:
+
+```powershell
+$cli = "$env:LOCALAPPDATA\Programs\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe"
+$cfg = "$env:USERPROFILE\.arduinoIDE\arduino-cli.yaml"
+& $cli --config-file $cfg compile --fqbn "esp32:esp32:esp32:UploadSpeed=115200" --libraries ".\build\smart_school_verification_libraries" --build-path ".\build\smart_school_master_20261215" ".\SMART_CLASS_TCSF1"
+```
+
+Arduino CLI 1.5.1 failed before compiling sketch sources. It reported access denied traversing `%LOCALAPPDATA%\Arduino15\packages` and creating temporary package directories under `%LOCALAPPDATA%\Arduino15\tmp`. ESP32 core 3.3.11 and its installed toolchain exist. ACL inspection found the sandbox has read/execute but not write access on Arduino15 paths; `%TEMP%` is writable. The inspected `packages` and `tmp` paths are plain directories, not reparse points, despite Arduino CLI's symlink wording. The build folder has only intermediate/core files and a bootloader image, not `SMART_CLASS_TCSF1.ino.bin`. An elevated retry did not yield a verifiable successful transcript. **This source revision is not compiled; no flash or RAM usage is available.**
+
+### Checks run
+
+- `python tests/software_simulation.py`: **29 passed**. Covers the six distinct buzzer event types, current attendance despite a separate prior-absence warning, duplicate prevention, mapping, enrollment verification and occupied-slot protection, and Wi-Fi/mock boundaries. These are host simulations/source assertions, not embedded firmware execution.
+- `npm run check`: **23 passed, 0 failed**, including the SQLite archive migration, API active-roster behavior, and parent/history preservation.
+- `npm run build:pages`: **passed**.
+- `npm run test:pages:static`: **passed** (static/browser rendering and access-boundary smoke checks; authenticated role workflows are outside this smoke test).
+- `npm run validate:workflows`: **passed**.
+
+No upload, physical test, fingerprint read/write/delete, Supabase write, LittleFS operation, or separate full-flash diagnostic change occurred. LCD/RTC, AS608 recognition/enrollment, GPIO signals, LED/buzzer patterns, station reconnection, and power/electrical safety remain unverified on hardware. NTP-based RTC synchronization and production backend integration are not implemented. The next software step is restore Arduino15 access and compile this exact revision. The next data step is verify real Massar/parent mappings and the exact lesson occurrence; only then replace placeholders or write lesson attendance. Physical validation follows when the board is connected.
+
 ## Summary
 
 The buzzer is enabled by default (`BUZZER_DRIVER_INSTALLED=1`) at the existing GPIO27, initializes LOW as an output, and uses elapsed-time pattern servicing without `delay()` inside the pattern implementation. Six distinct event paths now have different patterns: enrollment success, attendance success, duplicate attendance, previous-lesson absence, unknown fingerprint, and hardware/backend error. Prior-lesson absence is warned only after current attendance is confirmed and uses its own pattern, not the unauthorized pattern. Enrollment requires both models to load and the sensor template count to rise after each save.

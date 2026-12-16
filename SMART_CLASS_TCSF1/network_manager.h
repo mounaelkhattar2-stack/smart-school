@@ -10,5 +10,6 @@ class SchoolNetworkManager {
   const char *statusFrench() const;
  private:
   bool configured_ = false;
+  bool connectionReported_ = false;
   uint32_t nextAttemptAt_ = 0;
 };

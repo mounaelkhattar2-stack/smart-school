@@ -428,6 +428,52 @@ function applyParentTeacherRedesignMigrations() {
   } catch(error) { db.exec('ROLLBACK'); throw error; }
 }
 applyParentTeacherRedesignMigrations();
+function applyStudentIdentityReplacementMigration() {
+  if (!db.prepare("SELECT value FROM seed_meta WHERE key='initial_seed_v1'").get()) return;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const version=db.prepare('SELECT COALESCE(MAX(version),0) AS version FROM schema_migrations').get().version;
+    if(version>=6){db.exec('COMMIT');return;}
+    db.exec(`CREATE TABLE IF NOT EXISTS student_identity_archives (
+      source_student_id TEXT PRIMARY KEY,
+      archive_student_id TEXT NOT NULL UNIQUE REFERENCES students(student_id),
+      replacement_student_id TEXT NOT NULL REFERENCES students(student_id),
+      archived_at TEXT NOT NULL,
+      source_identity_json TEXT NOT NULL,
+      reason TEXT NOT NULL
+    )`);
+    const replacements=[
+      {studentId:'ELV-TCSF1-01',archiveId:'ARCHIVE-ELV-TCSF1-01',massar:'PENDING-TCSF1-01',oldName:'Siham El Mansouri',first:'Mohamed Amine',last:'Marzak',full:'Mohamed Amine Marzak',number:1,display:'Marzak'},
+      {studentId:'ELV-TCSF1-02',archiveId:'ARCHIVE-ELV-TCSF1-02',massar:'PENDING-TCSF1-02',oldName:'Lina El Idrissi',first:'Yasser',last:null,full:'Yasser',number:2,display:'Yasser'}
+    ];
+    const getStudent=db.prepare('SELECT * FROM students WHERE student_id=?');
+    const hasMassar=db.prepare('SELECT student_id FROM students WHERE massar_id=?');
+    const hasArchive=db.prepare('SELECT 1 FROM students WHERE student_id=?');
+    const archiveInsert=db.prepare(`INSERT INTO students(student_id,massar_id,last_name,first_name,full_name,class_id,class_number,birth_date,school_email,status,parent_id,parent_name,parent_phone,parent_email,photo_path,provenance)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    const replaceCurrent=db.prepare(`UPDATE students SET massar_id=?,last_name=?,first_name=?,full_name=?,class_id='TCSF1',class_number=?,birth_date=NULL,school_email=NULL,status='Actif',parent_id=NULL,parent_name=NULL,parent_phone=NULL,parent_email=NULL,photo_path=NULL,provenance='IDENTITY_REPLACEMENT_PENDING_VERIFICATION' WHERE student_id=?`);
+    const archiveAudit=db.prepare('INSERT INTO student_identity_archives(source_student_id,archive_student_id,replacement_student_id,archived_at,source_identity_json,reason) VALUES(?,?,?,?,?,?)');
+    const now=new Date().toISOString();
+    db.exec('DROP TRIGGER IF EXISTS attendance_corrections_no_update');
+    for(const item of replacements){
+      const old=getStudent.get(item.studentId);
+      if(!old||old.class_id!=='TCSF1'||old.class_number!==item.number||old.full_name!==item.oldName||old.status!=='Actif'||old.provenance!=='INITIAL_GENERATED_UNVERIFIED')
+        throw new Error(`Student identity migration stopped: expected generated TCSF1 position ${item.number} is missing or differs.`);
+      if(hasArchive.get(item.archiveId)||hasMassar.get(item.massar))throw new Error(`Student identity migration stopped: archive or pending Massar key already exists for TCSF1 position ${item.number}.`);
+      replaceCurrent.run(item.massar,item.last,item.first,item.full,item.number,item.studentId);
+      archiveInsert.run(item.archiveId,old.massar_id,old.last_name,old.first_name,old.full_name,old.class_id,old.class_number,old.birth_date,old.school_email,'Inactif',old.parent_id,old.parent_name,old.parent_phone,old.parent_email,old.photo_path,'IDENTITY_ARCHIVE_BEFORE_REPLACEMENT');
+      for(const table of ['attendance','attendance_corrections','absence_explanations','entry_decisions','entry_holds','parents','users'])
+        db.prepare(`UPDATE ${table} SET student_id=? WHERE student_id=?`).run(item.archiveId,item.studentId);
+      archiveAudit.run(item.studentId,item.archiveId,item.studentId,now,JSON.stringify(old),'Authorized identity replacement; historical records and old guardian links remain attached to the archived identity.');
+      db.prepare(`INSERT INTO audit_log(event_id,actor_user_id,action,entity_type,entity_id,created_at) VALUES(?,NULL,'STUDENT_IDENTITY_REPLACED','student_identity_archive',?,?)`).run(crypto.randomUUID(),item.studentId,now);
+    }
+    db.exec(`CREATE TRIGGER attendance_corrections_no_update BEFORE UPDATE ON attendance_corrections
+      BEGIN SELECT RAISE(ABORT,'Les corrections de présence sont immuables.'); END`);
+    db.prepare("INSERT INTO schema_migrations(version,name,applied_at) VALUES(6,'tcsf1_identity_replacement_with_history_archive',?)").run(now);
+    db.exec('COMMIT');
+  } catch(error){db.exec('ROLLBACK');throw error;}
+}
+applyStudentIdentityReplacementMigration();
 
 function loadSessionSecret() {
   if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
@@ -566,7 +612,7 @@ app.post('/api/register/parent', async (req,res) => {
   const classId=String(b.class_id||'').trim(), number=Number(b.class_number), email=String(b.email||'').trim(), phone=String(b.phone||'').trim();
   const password=String(b.password||''), confirmation=String(b.password_confirmation||'');
   if (!b.confirmed || parentName.length<3 || parentName.length>120 || childName.length<3 || childName.length>120 || !/^[A-Z0-9-]{5,24}$/i.test(massar) || !/^[A-Z0-9_-]{2,20}$/i.test(classId) || !Number.isInteger(number) || number<1 || number>60 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || phone.length<6 || phone.length>30 || password.length<10 || password.length>200 || password!==confirmation) return res.status(202).json(generic);
-  const student=db.prepare('SELECT * FROM students WHERE massar_id=? AND class_id=? AND class_number=?').get(massar,classId,number);
+  const student=db.prepare("SELECT * FROM students WHERE massar_id=? AND class_id=? AND class_number=? AND status='Actif' AND provenance<>'IDENTITY_REPLACEMENT_PENDING_VERIFICATION'").get(massar,classId,number);
   if (!student || student.full_name.trim().toLocaleLowerCase('fr')!==childName.toLocaleLowerCase('fr')) return res.status(202).json(generic);
   const linked=db.prepare("SELECT 1 FROM parents WHERE student_id=? AND registration_status IN ('APPROUVEE','EN_ATTENTE') LIMIT 1").get(student.student_id);
   const pending=db.prepare("SELECT 1 FROM parent_registration_requests WHERE massar_id=? AND status='EN_ATTENTE' LIMIT 1").get(massar);
@@ -584,7 +630,7 @@ app.post('/api/register/parent', async (req,res) => {
 });
 
 app.get('/api/direction/summary',requireRole('DIRECTION'),(req,res) => {
-  res.json({ students:db.prepare('SELECT COUNT(*) AS n FROM students').get().n, teachers:db.prepare('SELECT COUNT(*) AS n FROM teachers').get().n,
+  res.json({ students:db.prepare("SELECT COUNT(*) AS n FROM students WHERE status='Actif'").get().n, teachers:db.prepare('SELECT COUNT(*) AS n FROM teachers').get().n,
     parents:db.prepare('SELECT COUNT(*) AS n FROM parents').get().n, activeParentAccounts:db.prepare("SELECT COUNT(*) AS n FROM users WHERE role='PARENT'").get().n,
     pendingParentRequests:db.prepare("SELECT COUNT(*) AS n FROM parent_registration_requests WHERE status='EN_ATTENTE'").get().n });
 });
@@ -694,7 +740,7 @@ app.get('/api/teacher/active-lesson',requireRole('TEACHER'),(req,res) => {
   const minute=clock.hour*60+clock.minute;
   const lesson=findActiveLesson(todays,clock);
   const next=todays.find(l=>timeToMinutes(l.start_time)>minute)||null;
-  const active=lesson?{...lesson,student_count:db.prepare('SELECT COUNT(*) n FROM students WHERE class_id=?').get(lesson.class_id).n,submitted:db.prepare('SELECT COUNT(*) n FROM attendance WHERE lesson_id=? AND lesson_date=?').get(lesson.lesson_id,clock.date).n}:null;
+  const active=lesson?{...lesson,student_count:db.prepare("SELECT COUNT(*) n FROM students WHERE class_id=? AND status='Actif'").get(lesson.class_id).n,submitted:db.prepare('SELECT COUNT(*) n FROM attendance WHERE lesson_id=? AND lesson_date=?').get(lesson.lesson_id,clock.date).n}:null;
   const boundary=lesson?timeToMinutes(lesson.end_time):next?timeToMinutes(next.start_time):null;
   const refreshAfterMs=boundary===null?60000:Math.max(250,(boundary-minute)*60000-clock.second*1000);
   res.json({date:clock.date,day:clock.day,time:clock.time,lesson:active,next_lesson:next,refresh_after_ms:refreshAfterMs});
@@ -717,7 +763,7 @@ app.get('/api/teacher/lessons/:lessonId/roster',requireRole('TEACHER'),(req,res)
     LEFT JOIN lessons al ON al.lesson_id=source_absence.lesson_id
     LEFT JOIN absence_explanations e ON e.attendance_id=h.absence_attendance_id
     LEFT JOIN entry_decisions d ON d.absence_attendance_id=h.absence_attendance_id
-    WHERE s.class_id=? ORDER BY s.class_number`).all(lesson.lesson_id,date,lesson.lesson_id,date,lesson.class_id);
+    WHERE s.class_id=? AND s.status='Actif' ORDER BY s.class_number`).all(lesson.lesson_id,date,lesson.lesson_id,date,lesson.class_id);
   res.json({lesson,date,students:students.map(s=>({...s,blocked:Boolean(s.absence_attendance_id)&&isLessonSubsequentToAbsence({absence_date:s.absence_date,absence_start_time:s.absence_start_time},lesson,date)&&!Boolean(s.authorized_here),status:s.status||'NOT_RECORDED'}))});
 });
 app.post('/api/teacher/lessons/:lessonId/attendance',requireRole('TEACHER'),(req,res) => {
@@ -728,7 +774,7 @@ app.post('/api/teacher/lessons/:lessonId/attendance',requireRole('TEACHER'),(req
   if(!lesson)return res.status(404).json({error:'Cours introuvable pour cet enseignant.'});
   const clock=currentSchoolClock(),minute=clock.hour*60+clock.minute,date=clock.date;
   if(lesson.day!==clock.day||minute<timeToMinutes(lesson.start_time)||minute>=timeToMinutes(lesson.end_time))return res.status(409).json({error:'L’appel est fermé en dehors de l’horaire réel du cours.'});
-  const student=db.prepare('SELECT student_id,massar_id,full_name,class_id FROM students WHERE student_id=? AND class_id=?').get(studentId,lesson.class_id);
+  const student=db.prepare("SELECT student_id,massar_id,full_name,class_id FROM students WHERE student_id=? AND class_id=? AND status='Actif'").get(studentId,lesson.class_id);
   if(!student)return res.status(404).json({error:'Cet élève ne fait pas partie de cette classe.'});
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -890,7 +936,7 @@ function getParentsPending(limit=8) {
 app.get('/api/direction/dashboard',requireRole('DIRECTION'),(req,res) => {
   const today=todayInSchoolTimezone();
   const totals={
-    students:db.prepare('SELECT COUNT(*) AS n FROM students').get().n,
+    students:db.prepare("SELECT COUNT(*) AS n FROM students WHERE status='Actif'").get().n,
     teachers:db.prepare('SELECT COUNT(*) AS n FROM teachers').get().n,
     parents:db.prepare('SELECT COUNT(*) AS n FROM parents').get().n,
     classes:db.prepare('SELECT COUNT(*) AS n FROM classes').get().n
@@ -912,7 +958,8 @@ app.get('/api/direction/dashboard',requireRole('DIRECTION'),(req,res) => {
 app.get('/api/direction/students',requireRole('DIRECTION'),(req,res) => {
   const q=boundedText(req.query.q,100), classId=boundedText(req.query.class_id,20), numberText=boundedText(req.query.class_number,3);
   const classNumber=numberText && /^\d{1,2}$/.test(numberText) ? Number(numberText) : null;
-  const params=[], clauses=[];
+  const includeArchived=req.query.include_archived==='1';
+  const params=includeArchived?[]:['Actif'], clauses=includeArchived?[]:['s.status=?'];
   if(q){
     const like=`%${q}%`; const numeric=/^\d{1,2}$/.test(q) ? Number(q) : -1;
     clauses.push('(s.full_name LIKE ? OR s.massar_id LIKE ? OR s.class_id LIKE ? OR CAST(s.class_number AS TEXT) LIKE ?)');
@@ -995,7 +1042,7 @@ app.get('/api/direction/parents',requireRole('DIRECTION'),(req,res) => {
 app.get('/api/direction/classes',requireRole('DIRECTION'),(req,res) => {
   const classes=db.prepare(`SELECT c.class_id,c.name,c.level,c.track,c.language,c.enrollment,COUNT(DISTINCT s.student_id) AS student_count,
     COUNT(DISTINCT l.lesson_id) AS lesson_count
-    FROM classes c LEFT JOIN students s ON s.class_id=c.class_id LEFT JOIN lessons l ON l.class_id=c.class_id AND l.is_active=1
+    FROM classes c LEFT JOIN students s ON s.class_id=c.class_id AND s.status='Actif' LEFT JOIN lessons l ON l.class_id=c.class_id AND l.is_active=1
     GROUP BY c.class_id ORDER BY c.class_id`).all();
   res.json({classes});
 });
@@ -1005,7 +1052,7 @@ app.get('/api/direction/classes/:classId',requireRole('DIRECTION'),(req,res) => 
   const classInfo=db.prepare('SELECT * FROM classes WHERE class_id=?').get(classId);
   if(!classInfo) return res.status(404).json({error:'Classe introuvable.'});
   const students=db.prepare(`SELECT s.student_id,s.full_name,s.massar_id,s.class_number,p.full_name AS parent_name,p.phone AS parent_phone
-    FROM students s LEFT JOIN parents p ON p.student_id=s.student_id WHERE s.class_id=? ORDER BY s.class_number`).all(classId);
+    FROM students s LEFT JOIN parents p ON p.student_id=s.student_id WHERE s.class_id=? AND s.status='Actif' ORDER BY s.class_number`).all(classId);
   const timetable=db.prepare('SELECT lesson_id,day,day_index,shift,slot_code,start_time,end_time,subject_name,teacher_name,teacher_id,room,color FROM lessons WHERE class_id=? AND is_active=1 ORDER BY day_index,slot_code').all(classId);
   const subjectHours=db.prepare('SELECT subject_name,COUNT(*) AS hours FROM lessons WHERE class_id=? AND is_active=1 GROUP BY subject_name ORDER BY subject_name').all(classId);
   const shifts=db.prepare('SELECT day,shift,shift_start,shift_end,lesson_hours FROM class_weekly_shifts WHERE class_id=? ORDER BY CASE day WHEN \'Lundi\' THEN 1 WHEN \'Mardi\' THEN 2 WHEN \'Mercredi\' THEN 3 WHEN \'Jeudi\' THEN 4 WHEN \'Vendredi\' THEN 5 ELSE 6 END').all(classId);

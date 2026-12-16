@@ -8,6 +8,8 @@ The firmware defaults to `BACKEND_MODE_MOCK=1`. `ENROLL ME` selects the local fi
 
 The inspected Supabase project does not provide the required fingerprint-device endpoints or template-to-student mapping. With `BACKEND_MODE_MOCK=0`, the firmware reports the backend unavailable and does not claim an online success. Do not put a privileged Supabase service-role key in the ESP32. The proposed device API contract is documented in `../docs/SMART_SCHOOL_DEVICE_API.md`; production integration remains incomplete and no Supabase production data was changed for this audit.
 
+The current Wi-Fi build reads local credentials from `secrets.h`, which is ignored by Git. Start from `secrets.example.h`; never commit the populated file or print its values. Station MAC, connection IP and RSSI are reported only at runtime when connected. This source change has not yet been verified on the disconnected board. Wi-Fi connection does not enable production backend access; the firmware remains in MOCK mode.
+
 ## Fingerprint enrollment and recognition
 
 UART2 uses ESP32 RX GPIO16 and TX GPIO17 at 57600 baud, with a 9600 baud connection fallback. In test mode, send `ENROLL ME` or `ENROLL YASSER`, then press the configured enrollment button. Each person has one template: ID 1 for Marzak and ID 2 for Yasser. Each template requires two successful captures of the same finger. Recognition resolves each ID to its distinct fixture identity.
@@ -114,7 +116,7 @@ $cfg = "$env:USERPROFILE\.arduinoIDE\arduino-cli.yaml"
 & $cli --config-file $cfg compile --fqbn "esp32:esp32:esp32:UploadSpeed=115200" --libraries ".\build\smart_school_verification_libraries" --build-path ".\build\smart_school_lcd_rtc_verification" ".\SMART_CLASS_TCSF1"
 ```
 
-Latest clean default build: **PASS**, Arduino CLI 1.5.1, ESP32 core 3.3.11, buzzer enabled by the `config.h` default. The configured LiquidCrystal I2C source folder was missing, so the exact cached 1.1.2 archive was extracted into `build/smart_school_verification_libraries` for this build; no library upgrade was made. Command and output are in `../logs/SMART_SCHOOL_LCD_RTC_BUILD_20261215.log`. Flash usage: 941,588 bytes (71% of 1,310,720); global RAM: 48,112 bytes (14% of 327,680), 279,568 bytes remaining. The sole warning is LiquidCrystal I2C's AVR architecture metadata on ESP32. Compile does not prove hardware operation or electrical safety.
+The current Wi-Fi/identity revision compiled successfully with the default buzzer setting. Arduino CLI 1.5.1, ESP32 core 3.3.11; flash 943,676/1,310,720 bytes (71%); global RAM 48,120/327,680 bytes (14%), 279,560 bytes remaining. The sole warning is LiquidCrystal I2C's AVR architecture metadata on ESP32. The exact command and output are in `../logs/MASTER_BUILD_ATTEMPT_20261215.log`. The initial sandbox run failed on Arduino15 ACL access; the successful retry used normal Windows toolchain access. Compile does not prove hardware operation or electrical safety.
 
 ### Upload instructions (not executed)
 
@@ -134,7 +136,7 @@ The mock fingerprint mapping is now template 1 → Mohamed Amine Marzak (`Marzak
 
 This is firmware source and host-simulation behavior only. The active backend is still MOCK; the local SQLite roster, GitHub Pages/Supabase roster, parent links, attendance history and production mappings were not changed. The local previous-session occurrence was not established, and the remote database read failed. The generated Siham/Lina identities and their historical records/parents must be archived or detached safely before record IDs are reused. Correct Massar IDs, parent IDs and the exact lesson occurrence are still needed before the database migration can be written safely.
 
-The 2026-12-16 clean build attempt used the exact command and paths below but did not reach sketch compilation:
+The initial 2026-12-15 sandbox build attempt used the exact command and paths below but did not reach sketch compilation. A subsequent normal-access retry succeeded, as documented above:
 
 ```powershell
 $cli = "$env:LOCALAPPDATA\Programs\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe"
@@ -144,7 +146,11 @@ $cfg = "$env:USERPROFILE\.arduinoIDE\arduino-cli.yaml"
 
 Arduino CLI reports access denied traversing `%LOCALAPPDATA%\Arduino15\packages` and creating extraction directories under `%LOCALAPPDATA%\Arduino15\tmp`. The current Codex sandbox ACL gives `CodexSandboxUsers` read/execute on Arduino15 and its package directories; Arduino15 `tmp` is also not writable. `%TEMP%` is writable. The package roots inspected are ordinary directories (no reparse-point attributes); Arduino CLI nonetheless reports the `packages` path as a symlink traversal failure. CLI version is 1.5.1 and the ESP32 3.3.11 platform directory exists, but this updated source has no verified compile result. The partial build directory contains only intermediate/core files and a bootloader, no sketch application image. No flash/RAM figures are claimed for this source revision. Do not treat the previous 2026-12-15 build as compiling these edits.
 
-Updated simulations: `python tests/software_simulation.py` — 28 passed, 0 failed. They are Python mock models and source assertions, not ESP32 execution or hardware tests. No upload, fingerprint read/write/delete, Supabase write, or physical test was performed.
+Updated simulations: `python tests/software_simulation.py` — 29 passed, 0 failed. They are Python mock models and source assertions, not ESP32 execution or hardware tests. The local web/API suite passes 23 tests; static page build, browser smoke test, and workflow validation pass. No upload, fingerprint read/write/delete, Supabase write, or physical test was performed.
+
+The local SQLite migration 6 is now applied: existing TCSF1 student record IDs were reused for the two replacement identities, while old Siham/Lina identities, attendance history, and parent links were moved to inactive archive identities in one transaction. Before-migration backup: `../backups/smart-class-before-tcsf1-identity-20261215.sqlite` (local, do not publish). Replacement Massar values are explicit pending-verification placeholders; correct parent associations were not invented. No previous-lesson attendance was written because the exact occurrence was not established. Remote Supabase and Pages data were not updated.
+
+**Build correction:** The initial sandbox attempt was blocked by Arduino15 path permissions, but a normal-access retry compiled this current source successfully. Final result: 943,676/1,310,720 bytes flash (71%) and 48,120/327,680 bytes global RAM (14%). Transcript: `../logs/MASTER_BUILD_ATTEMPT_20261215.log`.
 
 Run host simulations with `python tests/software_simulation.py`. They exercise Python mock models and source-contract assertions for enrollment, template mapping, duplicate attendance, lesson boundaries, buzzer event call sites, French LCD strings and deletion confirmation. They do not execute the embedded C++ runtime or emulate hardware drivers.
 

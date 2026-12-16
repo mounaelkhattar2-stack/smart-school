@@ -359,12 +359,26 @@ class ContractSimulations(unittest.TestCase):
     def test_yasser_prior_absence_still_records_now_and_duplicate_stays_distinct(self):
         backend = MockBackend()
         buzzer = MockBuzzer(True)
+        self.assertEqual(simulate_attendance(backend, 1, 2026121501, "marzak-now", "present", buzzer), "recorded")
+        self.assertIn(("MOCK-MARZAK", 2026121501), backend.events)
+        self.assertEqual(buzzer.events, ["success"])
+        buzzer.events.clear()
         self.assertEqual(simulate_attendance(backend, 2, 2026121601, "y-now", "absent", buzzer), "recorded")
         self.assertIn(("MOCK-YASSER", 2026121601), backend.events)
         self.assertEqual(buzzer.events, ["success", "previous_absence"])
         buzzer.events.clear()
         self.assertEqual(simulate_attendance(backend, 2, 2026121601, "y-retry", "absent", buzzer), "duplicate")
         self.assertEqual(buzzer.events, ["duplicate"])
+
+    def test_mock_previous_session_present_and_absent_scenarios_are_separate(self):
+        backend=MockBackend();buzzer=MockBuzzer(True)
+        self.assertEqual(simulate_attendance(backend,1,2026121501,"me-present","present",buzzer),"recorded")
+        self.assertEqual(buzzer.events,["success"])
+        self.assertIn(("MOCK-MARZAK",2026121501),backend.events)
+        buzzer.events.clear()
+        self.assertEqual(simulate_attendance(backend,2,2026121501,"y-absent","absent",buzzer),"recorded")
+        self.assertEqual(buzzer.events,["success","previous_absence"])
+        self.assertIn(("MOCK-YASSER",2026121501),backend.events)
 
     def test_wifi_reconnect_intervals_and_mock_backend_boundary(self):
         wifi = MockWifiReconnect(True)
@@ -388,6 +402,13 @@ class ContractSimulations(unittest.TestCase):
         backend = (FW / "backend_manager.cpp").read_text()
         self.assertIn("(void)networkAvailable", backend)
         self.assertIn("BACKEND_MODE_MOCK", backend)
+        self.assertIn('Wi-Fi connected; IP=%s RSSI=%ld dBm', source)
+        self.assertIn('ESP32 station MAC=%s', source)
+        self.assertNotIn('Serial.printf("Wi-Fi password', source)
+        self.assertIn("/SMART_CLASS_TCSF1/secrets.h", (ROOT / ".gitignore").read_text())
+        self.assertTrue((FW / "secrets.example.h").exists())
+        self.assertIn('#include "secrets.h"', (FW / "config.h").read_text())
+        self.assertIn('BACKEND_MODE_MOCK 1', (FW / "config.h").read_text())
 
     def test_lcd_scrolls_long_text_and_handles_french_accents(self):
         dm = (FW / "display_manager.cpp").read_text()

@@ -1,5 +1,30 @@
 # Engineering Journal
 
+## 2026-12-15 — Offline master-task verification and local identity migration
+
+- Continued the authorized identity replacement using the two existing TCSF1 student record IDs. Applied schema migration 6 to the local SQLite database only. A consistent pre-change backup is `backups/smart-class-before-tcsf1-identity-20261215.sqlite`; it is local and must not be committed.
+- New active identities are Mohamed Amine Marzak at position 1/template 1 and Yasser at position 2/template 2. Since verified Massar IDs and correct parent associations were not provided, the migration uses clearly marked pending Massar placeholders and leaves the new parent fields empty. Existing parent records/accounts and old attendance history now point to inactive archived Siham/Lina records; old attendance snapshots remain unchanged. Foreign-key and integrity checks passed. No real attendance occurrence was updated.
+- Wi-Fi credentials are read from the ignored local `SMART_CLASS_TCSF1/secrets.h`; only a placeholder example is tracked. No secret value is stored in firmware source, output, or reports. Firmware still runs MOCK backend mode. No IP, RSSI, actual station MAC, or Wi-Fi connection is claimed while the ESP32 is disconnected.
+- Default buzzer-enabled Arduino CLI command attempted:
+
+  ```powershell
+  $cli = "$env:LOCALAPPDATA\Programs\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe"
+  $cfg = "$env:USERPROFILE\.arduinoIDE\arduino-cli.yaml"
+  & $cli --config-file $cfg compile --fqbn "esp32:esp32:esp32:UploadSpeed=115200" --libraries ".\build\smart_school_verification_libraries" --build-path ".\build\smart_school_master_20261215" ".\SMART_CLASS_TCSF1"
+  ```
+
+  The first normal sandbox invocation failed before source compilation: Arduino CLI 1.5.1 could not traverse `%LOCALAPPDATA%\Arduino15\packages` and could not create extraction directories under `%LOCALAPPDATA%\Arduino15\tmp`. ESP32 core 3.3.11 and the toolchain are installed; ACL inspection showed read/execute but not write access for the sandbox principal on Arduino15, while `%TEMP%` is writable. `packages` and `tmp` are ordinary directories, not reparse points, so the CLI's “following symlink” message does not correspond to a Windows symlink at those paths. The partial build contains a bootloader intermediate only, no application `.ino.bin`; no current-revision flash/RAM figures are available. A later elevated attempt did not produce a retrievable success transcript, so it is not counted as a build pass.
+- Verification: `python tests/software_simulation.py` — 29 passed; `npm run check` — 23 passed; `npm run build:pages`, `npm run test:pages:static`, and `npm run validate:workflows` — passed. These checks do not execute the ESP32 C++ firmware or prove physical behavior.
+- No firmware upload, hardware change/test, fingerprint operation, production Supabase write, or diagnostic-task change occurred. Next: restore ordinary Arduino15 package/temp access and compile this exact source revision; then, when the board is available, perform physical peripheral and Wi-Fi checks. Obtain verified Massar IDs/parent mappings and exact lesson occurrence before replacing placeholders or writing attendance.
+
+### Build result correction
+
+- Retried the same default buzzer-enabled compile through normal Windows toolchain access, capturing the transcript in `logs/MASTER_BUILD_ATTEMPT_20261215.log`.
+- Result: **PASS**, exit code 0; ESP32 core 3.3.11, Arduino CLI 1.5.1. Flash: 943,676/1,310,720 bytes (71%). Global RAM: 48,120/327,680 bytes (14%), 279,560 bytes free. Sole warning: LiquidCrystal I2C library metadata declares AVR architecture while this target is ESP32.
+- This successful compile supersedes the earlier statement that the current revision had no verified build. The first sandbox attempt still accurately diagnoses the restricted Arduino15 ACL; the normal-access retry resolved it. No upload or hardware interaction occurred.
+- Secret scan used the Wi-Fi password from the attachment internally and printed no value: it was absent from Git history and searchable working-tree text. The only intended local credential file is ignored `SMART_CLASS_TCSF1/secrets.h`.
+- Final software results: 29 Python simulations; 23 Node tests; static page build, browser smoke test, and workflow validation all passed.
+
 ## 2026-11-28 — Workspace takeover, flash diagnosis, and modular firmware
 
 - Objective: continue the SMART CLASS TCSF1 work inside the writable `smart school` folder.

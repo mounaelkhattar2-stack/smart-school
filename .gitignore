@@ -15,6 +15,7 @@ coverage/
 /private_input/
 /data/smart-class.db*
 /data/session-secret
+/SMART_CLASS_TCSF1/secrets.h
 
 /prod-ca-2021.crt
 
