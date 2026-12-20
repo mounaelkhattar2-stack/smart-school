@@ -245,11 +245,11 @@ class ContractSimulations(unittest.TestCase):
         self.assertEqual(b.attend(5, 2026121401, "ev-d"), "rejected_unknown")
         self.assertIn("!strcmp(eventIds_[i],event)", (FW / "backend_manager.cpp").read_text())
         models=(FW/"models.h").read_text()
-        self.assertIn("CONFIRMED, DUPLICATE, PENDING, REJECTED, UNAVAILABLE",models)
+        self.assertIn("CONFIRMED, DUPLICATE, PENDING, REVIEW_REQUIRED, REJECTED, UNAVAILABLE",models)
         ino=(FW/"SMART_CLASS_TCSF1.ino").read_text()
         self.assertIn('return "CONFIRMED"',ino)
         self.assertIn('return "DUPLICATE"',ino)
-        self.assertIn('Attendance result=%s (%u)',ino)
+        self.assertIn('Attendance result=%s; pending=%u; mode=%s',ino)
 
     def test_mock_attendance_is_not_persistent_and_new_day_is_new_occurrence(self):
         b = MockBackend()
@@ -339,10 +339,12 @@ class ContractSimulations(unittest.TestCase):
         self.assertIn("hardware.buzzerPreviousAbsence()", attend)
         self.assertIn("hardware.setLeds(true,false)", enroll)
         self.assertIn("finishFeedback(false)", attend)
-        self.assertLess(attend.index("AttendanceReply reply=attendance.record"),
-                        attend.index("reply.previousLesson==PreviousLessonStatus::ABSENT"))
-        warning = attend.split("reply.previousLesson==PreviousLessonStatus::ABSENT", 1)[1]
-        self.assertNotIn("buzzerUnauthorized", warning)
+        self.assertIn("case AttendanceResult::REVIEW_REQUIRED", attend)
+        self.assertIn("reply.accessReview", attend)
+        self.assertIn("hardware.buzzerPreviousAbsence()", attend)
+        self.assertLess(attend.index("AttendanceReply reply=attendance.record"), attend.index("switch(reply.result)"))
+        review = attend.split("if(reply.result==AttendanceResult::CONFIRMED&&reply.accessReview)", 1)[1]
+        self.assertNotIn("buzzerUnauthorized", review)
         self.assertIn("hardware.updateBuzzer()", ino)
         hw = (FW / "hardware.cpp").read_text()
         self.assertIn("queuedBuzzerPattern_=BuzzerPattern::PREVIOUS_ABSENCE", hw)
@@ -365,7 +367,8 @@ class ContractSimulations(unittest.TestCase):
         self.assertEqual(b.events[-1], "error")
         source = (FW / "SMART_CLASS_TCSF1.ino").read_text()
         self.assertLess(source.index("AttendanceReply reply=attendance.record"),
-                        source.index("if(reply.result==AttendanceResult::CONFIRMED&&reply.previousLesson==PreviousLessonStatus::ABSENT)"))
+                        source.index("if(reply.result==AttendanceResult::CONFIRMED&&reply.accessReview)"))
+        self.assertIn("case AttendanceResult::REVIEW_REQUIRED", source)
 
     def test_attendance_sound_counts_and_durations_match_acceptance_semantics(self):
         b=MockBuzzer(True)
@@ -493,9 +496,9 @@ class ContractSimulations(unittest.TestCase):
     def test_required_user_visible_messages_are_french(self):
         ino = (FW / "SMART_CLASS_TCSF1.ino").read_text()
         for message in ("INSCRIPTION", "POSEZ VOTRE DOIGT", "RETIREZ LE DOIGT",
-                        "REPOSEZ LE DOIGT", "INSCRIPTION OK", "Bonjour %s",
-                        "ABSENT: VOIR DIR.", "Entrez", "EMPREINTE",
-                        "DEJA ENREGISTRE", "SERVEUR INDISP.", "AUCUN COURS PREVU",
+                        "REPOSEZ LE DOIGT", "INSCRIPTION OK", "PRESENCE VALIDEE",
+                        "VOIR DIRECTION", "Entrez", "EMPREINTE",
+                        "DEJA ENREGISTRE", "SERVEUR INDISPONIBLE", "AUCUN COURS PREVU",
                         "HORLOGE A REGLER", "MODE TEST HORS LIGNE"):
             self.assertIn(message, ino + (FW / "backend_manager.cpp").read_text())
         display = (FW / "display_manager.cpp").read_text()
@@ -505,28 +508,42 @@ class ContractSimulations(unittest.TestCase):
     def test_website_authority_and_no_secrets_in_firmware(self):
         readme = (FW / "README.md").read_text()
         api = (ROOT / "docs/SMART_SCHOOL_DEVICE_API.md").read_text()
-        self.assertIn("service-role key", readme)
-        self.assertIn("device_submit_fingerprint_attendance", api)
+        self.assertIn("device-attendance", readme)
+        self.assertIn("device-attendance", api)
+        self.assertNotIn("/rest/v1/rpc/device_submit_fingerprint_attendance", api)
         self.assertIn("BACKEND_MODE_MOCK=1", readme)
         self.assertNotIn("service_role", "".join(p.read_text(errors="ignore") for p in FW.glob("*.*")))
 
-    def test_authenticated_device_rpc_is_scoped_by_rls_and_occurrence_idempotency(self):
+    def test_authenticated_device_edge_path_is_scoped_and_idempotent(self):
         migration=(ROOT/"supabase/migrations/20261216000100_fingerprint_device_attendance.sql").read_text()
+        proposal=(ROOT/"supabase/proposals/device_attendance_edge.sql").read_text()
         base=(ROOT/"supabase/migrations/20261112000100_school_schema.sql").read_text()
         backend=(FW/"backend_manager.cpp").read_text()
+        edge=(ROOT/"supabase/functions/device-attendance/index.ts").read_text()
         self.assertIn("auth_user_id uuid unique references auth.users(id)",migration)
         self.assertIn("security invoker",migration)
         self.assertIn("auth_user_id=(select auth.uid())",migration)
-        self.assertIn("grant execute on function public.device_submit_fingerprint_attendance(text,smallint,uuid) to authenticated",migration)
-        self.assertNotIn("to service_role",migration)
+        self.assertIn("revoke execute on function public.device_submit_fingerprint_attendance(text,smallint,uuid) from public,anon,authenticated",proposal)
+        self.assertIn("service_submit_device_attendance",proposal)
+        self.assertIn("grant execute on function public.service_submit_device_attendance(uuid,text,smallint,uuid,timestamptz,uuid) to service_role",proposal)
+        self.assertIn("grant execute on function public.service_get_device_time(uuid,text) to service_role",proposal)
         self.assertIn("unique(occurrence_id,student_id)",base)
-        self.assertIn("on conflict(occurrence_id,student_id) do nothing",migration)
-        self.assertIn("event_key := p_device_id || ':' || p_event_id::text",migration)
-        self.assertIn("Africa/Casablanca",migration)
+        self.assertIn("on conflict(occurrence_id,student_id) do nothing",proposal)
+        self.assertIn("event_key := p_device_id||':'||p_event_id::text",proposal)
+        self.assertIn("Africa/Casablanca",proposal)
         self.assertIn("/auth/v1/token?grant_type=password",backend)
-        self.assertIn("/rest/v1/rpc/device_submit_fingerprint_attendance",backend)
+        self.assertIn("/functions/v1/device-attendance",backend)
+        self.assertIn("service_submit_device_attendance",edge)
+        self.assertIn("service_get_device_time",edge)
+        self.assertIn("caller.auth.getUser",edge)
+        self.assertIn("durably_recorded",proposal)
+        self.assertIn("permanent_error",proposal)
+        rollback=(ROOT/"supabase/proposals/device_attendance_edge.rollback.sql").read_text()
+        self.assertIn("app.smart_school_rollback_device_id",rollback)
+        self.assertNotIn("where auth_user_id is not null",rollback)
         self.assertNotIn("service_role",backend)
-        self.assertIn("BACKEND=INDISPONIBLE",backend)
+        self.assertIn("BACKEND=UNCONFIGURED",backend)
+        self.assertIn("SERVEUR INDISPONIBLE",backend)
 
     def test_direction_dashboard_and_attendance_views_refresh_from_realtime(self):
         app=(ROOT/"public/app.js").read_text()
@@ -535,28 +552,36 @@ class ContractSimulations(unittest.TestCase):
         self.assertIn("if(state.view==='dashboard')renderDashboard()",app)
         self.assertIn("else if(state.view==='absences'){loadAbsenceRows();loadAttendanceWorkflows();}",app)
 
-    def test_no_local_nvs_attendance_or_fake_absence_policy(self):
+    def test_local_nvs_contains_only_durable_queue_and_mapping_version(self):
         ino = (FW / "SMART_CLASS_TCSF1.ino").read_text()
         am = (FW / "attendance_manager.cpp").read_text()
         bm = (FW / "backend_manager.cpp").read_text()
+        queue = (FW / "attendance_queue.cpp").read_text() + (FW / "attendance_queue.h").read_text()
         self.assertNotIn("Preferences", am)
         self.assertNotIn("putBool", am)
+        self.assertIn("Preferences", queue + bm)
+        self.assertIn("queue_.enqueue", bm)
+        self.assertIn("queue_.acknowledge", bm)
+        self.assertIn("queue_.quarantine", bm)
+        self.assertIn("bool recover(const char *eventId)", queue)
+        self.assertIn("state_.items[i].status=PENDING", queue)
+        self.assertIn("return {AttendanceResult::PENDING", bm)
         self.assertIn("PreviousLessonStatus::UNKNOWN", bm)
         self.assertIn("occurrenceKeys_", bm)
-        self.assertIn("reply.result==AttendanceResult::CONFIRMED&&reply.previousLesson==PreviousLessonStatus::ABSENT", ino)
-        self.assertIn('previous=="ABSENT"?PreviousLessonStatus::ABSENT', bm)
+        self.assertIn("reply.result==AttendanceResult::CONFIRMED&&reply.accessReview", ino)
+        self.assertIn('!strcmp(previous,"ABSENT")?PreviousLessonStatus::ABSENT', bm)
 
     def test_identity_slots_and_previous_absence_do_not_reject_current_attendance(self):
         bm = (FW / "backend_manager.cpp").read_text()
         ino = (FW / "SMART_CLASS_TCSF1.ino").read_text()
-        self.assertIn('if(!strcmp(s,"ME")) enrollment_={true,1,"MOCK-MARZAK","Marzak"}', bm)
-        self.assertIn('else if(!strcmp(s,"YASSER")) enrollment_={true,2,"MOCK-YASSER","Yasser"}', bm)
-        self.assertIn('out={1,mode_==ProviderMode::MOCK?"MOCK-MARZAK":"SERVER-RESOLVED","Marzak",true}', bm)
-        self.assertIn('out={2,mode_==ProviderMode::MOCK?"MOCK-YASSER":"SERVER-RESOLVED","Yasser",true}', bm)
+        self.assertIn('if(!strcmp(s,"ME"))enrollment_={true,1,"MOCK-MARZAK","Marzak"}', bm)
+        self.assertIn('else if(!strcmp(s,"YASSER"))enrollment_={true,2,"MOCK-YASSER","Yasser"}', bm)
+        self.assertIn('if(id==1){out={1,"MOCK-MARZAK","Marzak",true};return true;}', bm)
+        self.assertIn('if(id==2){out={2,"MOCK-YASSER","Yasser",true};return true;}', bm)
+        self.assertIn('out={static_cast<uint8_t>(id),"SERVER-RESOLVED","",false}', bm)
         confirmed = ino.index("case AttendanceResult::CONFIRMED")
-        warning = ino.index("if(reply.result==AttendanceResult::CONFIRMED&&reply.previousLesson==PreviousLessonStatus::ABSENT)")
+        warning = ino.index("if(reply.result==AttendanceResult::CONFIRMED&&reply.accessReview)")
         self.assertLess(confirmed, warning)
-        self.assertIn('display.displayShowMessage(greeting,"ABSENT: VOIR DIR.",LCD_MESSAGE)', ino)
         self.assertIn("hardware.setLeds(true,true)", ino)
         warning_block = ino[warning:ino.index("\n}", warning)]
         self.assertNotIn("AttendanceResult::REJECTED", warning_block)

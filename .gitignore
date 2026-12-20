@@ -22,3 +22,7 @@ coverage/
 /dist/
 /supabase/.temp/
 /debug.log
+
+# Generated firmware/page artifacts can contain credentials or private rows.
+/build/
+/logs/

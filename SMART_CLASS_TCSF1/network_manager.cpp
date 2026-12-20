@@ -1,6 +1,7 @@
 #include "network_manager.h"
 #include "config.h"
 #include <WiFi.h>
+#include <time.h>
 
 // Local credentials are loaded from ignored secrets.h; never log the password.
 #if defined(SMART_WIFI_SSID) && defined(SMART_WIFI_PASSWORD)
@@ -25,6 +26,9 @@ void SchoolNetworkManager::update(){
   if(WiFi.status()==WL_CONNECTED){
     if(!connectionReported_){
       connectionReported_=true;
+      // Bootstrap TLS certificate-date checking only. Scans use authenticated
+      // server UTC / previously synchronized RTC, never this NTP result alone.
+      configTime(0,0,"pool.ntp.org","time.google.com");
       const String stationMac=WiFi.macAddress();
       const String ip=WiFi.localIP().toString();
       Serial.printf("Wi-Fi connected; ESP32 station MAC=%s IP=%s RSSI=%ld dBm\n",stationMac.c_str(),ip.c_str(),(long)WiFi.RSSI());
@@ -32,7 +36,7 @@ void SchoolNetworkManager::update(){
     return;
   }
   if(connectionReported_){Serial.println("Wi-Fi disconnected; reconnecting with bounded interval.");connectionReported_=false;}
-  if(millis()>=nextAttemptAt_){WiFi.disconnect();WiFi.begin(SMART_WIFI_SSID,SMART_WIFI_PASSWORD);nextAttemptAt_=millis()+15000;Serial.println("Wi-Fi reconnect attempt started.");}
+  if(static_cast<int32_t>(millis()-nextAttemptAt_)>=0){WiFi.disconnect();WiFi.begin(SMART_WIFI_SSID,SMART_WIFI_PASSWORD);nextAttemptAt_=millis()+15000;Serial.println("Wi-Fi reconnect attempt started.");}
 #endif
 }
 bool SchoolNetworkManager::connected()const{return WiFi.status()==WL_CONNECTED;}

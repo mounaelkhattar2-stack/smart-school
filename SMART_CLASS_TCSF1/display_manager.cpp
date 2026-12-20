@@ -35,7 +35,7 @@ bool DisplayManager::begin() {
     address_ = addr; lcd_ = (addr == 0x27) ? &lcd27_ : &lcd3f_;
     lcd_->begin(LCD_COLUMNS, LCD_ROWS); lcd_->backlight(); ready_ = true;
     Serial.printf("LCD %ux%u I2C 0x%02X\n", LCD_COLUMNS, LCD_ROWS, address_);
-    displayShowMessage("SMART SCHOOL", "MODE TEST", LCD_STARTUP);
+    displayShowMessage("SMART SCHOOL", "DEMARRAGE...", LCD_STARTUP);
     return true;
   }
   Serial.println("LCD absent 0x27/0x3F; I2C scan suit."); scanBus(); return false;

@@ -26,3 +26,7 @@ verify_jwt = true
 
 [functions.direction-account-management]
 verify_jwt = true
+
+
+[functions.device-attendance]
+verify_jwt = true
