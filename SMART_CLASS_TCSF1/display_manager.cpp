@@ -66,4 +66,16 @@ void DisplayManager::displayShowIdle(const char *a,const char *b){displayShowMes
 void DisplayManager::displayShowTime(const char *a,const char *b){if(state_==LCD_IDLE){setText(0,a);setText(1,b);}}
 void DisplayManager::displaySelfTest(){displayShowMessage("TEST LCD 16X2","PRET",LCD_STARTUP);}
 void DisplayManager::displaySetEnrollmentScreen(LcdScreenState s,const char *a,const char *b){if(s!=LCD_ENROLL_FIRST&&s!=LCD_ENROLL_REMOVE&&s!=LCD_ENROLL_SECOND)s=LCD_ERROR;displayShowMessage(a,b,s);}
-void DisplayManager::update(){if(!ready_||millis()<nextScrollAt_)return;nextScrollAt_=millis()+450;for(uint8_t r=0;r<LCD_ROWS;++r){char c[96];const char *p=text_[r];uint8_t n=0;while(*p&&n<95)c[n++]=lcdChar(p);c[n]='\0';if(n>LCD_COLUMNS-1){++offsets_[r];renderRow(r);}}}
+void DisplayManager::update(){
+  const uint32_t now=millis();
+  if(!ready_ || static_cast<uint32_t>(now-lastScrollAt_)<450) return;
+  lastScrollAt_=now;
+  for(uint8_t r=0;r<LCD_ROWS;++r){
+    const char *p=text_[r]; uint8_t n=0;
+    while(*p && n<95){lcdChar(p); ++n;}
+    if(n>LCD_COLUMNS-1){
+      offsets_[r]=(offsets_[r]+1)%(n+3);
+      renderRow(r);
+    }
+  }
+}

@@ -216,7 +216,7 @@ class ContractSimulations(unittest.TestCase):
         self.assertIn("uint8_t command[]={0x1F,page}", source)
         self.assertIn("response.length!=35", source)
         self.assertIn("checksum!=received", source)
-        self.assertIn("if(!templateSlotOccupied(slot,occupied)||!occupied)return false", source)
+        self.assertIn("if(!templateSlotOccupied(slot,occupied)||!occupied)return FingerprintEnrollmentResult::VERIFICATION_FAILED;", source)
         page = bytearray(32)
         page[0] = 0b00000010
         checksum = (0x07 + 0x23 + sum([0] + list(page))) & 0xFFFF
@@ -532,7 +532,8 @@ class ContractSimulations(unittest.TestCase):
         self.assertIn("event_key := p_device_id||':'||p_event_id::text",proposal)
         self.assertIn("Africa/Casablanca",proposal)
         self.assertIn("/auth/v1/token?grant_type=password",backend)
-        self.assertIn("/functions/v1/device-attendance",backend)
+        self.assertIn('"/functions/v1/"+functionName',backend)
+        self.assertIn('postAuthenticatedFunction("device-attendance"',backend)
         self.assertIn("service_submit_device_attendance",edge)
         self.assertIn("service_get_device_time",edge)
         self.assertIn("caller.auth.getUser",edge)
@@ -595,6 +596,22 @@ class ContractSimulations(unittest.TestCase):
         self.assertIn('status=%u/0x%02X', src)
         self.assertIn('code==FINGERPRINT_NOTFOUND', ino)
         self.assertIn('hardware.setLeds(false,true)', ino)
+
+    def test_sixth_template_refusal_contract(self):
+        ino = (FW / "SMART_CLASS_TCSF1.ino").read_text()
+        bm = (FW / "backend_manager.cpp").read_text()
+        bh = (FW / "backend_manager.h").read_text()
+        fm = (FW / "fingerprint_manager.cpp").read_text()
+        edge = (ROOT / "supabase/functions/fingerprint-enrollment/index.ts").read_text()
+        app = (ROOT / "public/app.js").read_text()
+        self.assertIn("MAX_TEMPLATES_REFUSED", bh)
+        self.assertIn("MAX_TEMPLATES_REACHED", bm)
+        self.assertIn("templateCount>=maxTemplates", bm)
+        self.assertIn("MAX_TEMPLATES_REACHED", fm)
+        self.assertIn('MAX TEMPLATES %u/%u', ino)
+        self.assertIn("AUCUN 6E GABARIT", ino)
+        self.assertIn("MAX_TEMPLATES_REACHED", edge)
+        self.assertIn("Aucun sixième gabarit ne peut être enrôlé.", app)
 
 
 if __name__ == "__main__":

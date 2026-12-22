@@ -34,7 +34,7 @@ class DisplayManager {
   char text_[LCD_ROWS][96] = {};
   char rows_[LCD_ROWS][LCD_COLUMNS + 1] = {};
   uint8_t offsets_[LCD_ROWS] = {};
-  uint32_t nextScrollAt_ = 0;
+  uint32_t lastScrollAt_ = 0;
   void setText(uint8_t row, const char *text);
   void renderRow(uint8_t row, bool force = false);
 };

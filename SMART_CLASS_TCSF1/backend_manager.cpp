@@ -8,6 +8,43 @@
 #include <string.h>
 #include <time.h>
 #include <Preferences.h>
+#include <stddef.h>
+
+namespace {
+constexpr uint32_t ENROLLMENT_RECORD_MAGIC = 0x53434531UL;
+enum : uint8_t { STORED_ENROLLMENT_NONE=0, STORED_ENROLLMENT_CLAIMED=1,
+                 STORED_ENROLLMENT_COMPLETE=2, STORED_ENROLLMENT_FAILURE=3,
+                 STORED_ENROLLMENT_REVIEW=4, STORED_ENROLLMENT_SENSOR_ACTIVE=5 };
+struct StoredEnrollmentRecord {
+  uint32_t magic;
+  uint8_t phase;
+  uint8_t templateId;
+  char requestId[37];
+  char failureCode[32];
+  uint32_t checksum;
+};
+uint32_t enrollmentRecordChecksum(const StoredEnrollmentRecord &record) {
+  const uint8_t *bytes=reinterpret_cast<const uint8_t *>(&record);
+  uint32_t value=2166136261UL;
+  for(size_t i=0;i<offsetof(StoredEnrollmentRecord,checksum);++i) value=(value^bytes[i])*16777619UL;
+  return value;
+}
+bool enrollmentUuid(const char *value) {
+  if(!value||strlen(value)!=36)return false;
+  for(size_t i=0;i<36;++i) {
+    if(i==8||i==13||i==18||i==23) { if(value[i]!='-')return false; continue; }
+    const char c=value[i];
+    if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F')))return false;
+  }
+  return true;
+}
+bool acceptedEnrollmentFailureCode(const char *value) {
+  return value&&(!strcmp(value,"FINGERPRINT_EXISTS")||!strcmp(value,"INVALID_CAPTURE")||
+    !strcmp(value,"INCOMPLETE_ENROLLMENT")||!strcmp(value,"SENSOR_COMMUNICATION")||
+    !strcmp(value,"NO_SLOT_AVAILABLE")||!strcmp(value,"TEMPLATE_STATE_UNCERTAIN")||
+    !strcmp(value,"SLOT_MAPPING_MISMATCH")||!strcmp(value,"MAX_TEMPLATES_REACHED"));
+}
+}
 
 void BackendManager::begin(bool networkAvailable) {
   (void)networkAvailable;
@@ -21,6 +58,11 @@ void BackendManager::begin(bool networkAvailable) {
   }
   mode_=ProviderMode::SUPABASE;
   loadConfigurationVersion();
+  if(!loadEnrollmentState()) {
+    enrollmentStorageReady_=false;
+    enrollmentState_.phase=DeviceEnrollmentPhase::STORAGE_BLOCKED;
+    Serial.println("Enrollment NVS state is invalid or unreadable; stored data preserved and enrollment blocked.");
+  }
   Serial.printf("BACKEND=EDGE; server confirmation required; pending=%u quarantined=%u\n",queue_.size(),queue_.quarantinedCount());
 #else
   mode_=ProviderMode::UNAVAILABLE;
@@ -80,6 +122,14 @@ static const char *textField(const cJSON *json,const char *key) {
   const cJSON *field=cJSON_GetObjectItemCaseSensitive(json,key);
   return cJSON_IsString(field)&&field->valuestring?field->valuestring:"";
 }
+static bool readBoundedCountField(const cJSON *json,const char *key,uint8_t &value){
+  const cJSON *field=cJSON_GetObjectItemCaseSensitive(json,key);
+  if(!cJSON_IsNumber(field)||field->valuedouble<0||field->valuedouble>127)return false;
+  const uint8_t parsed=static_cast<uint8_t>(field->valuedouble);
+  if(field->valuedouble!=static_cast<double>(parsed))return false;
+  value=parsed;
+  return true;
+}
 
 static int postJson(const String &url,const char *authorization,const char *body,String &response) {
   if(!url.startsWith("https://")||!SMART_SUPABASE_ROOT_CA[0])return -1;
@@ -112,6 +162,463 @@ bool BackendManager::saveConfigurationVersion(const char *version) {
   if(ok) snprintf(configurationVersion_,sizeof(configurationVersion_),"%s",version); return ok;
 }
 
+bool BackendManager::loadEnrollmentState() {
+  enrollmentState_={};
+  enrollmentState_.phase=DeviceEnrollmentPhase::NONE;
+  Preferences prefs;
+  if(!prefs.begin("backend_enroll",true))return false;
+  if(!prefs.isKey("state")) { prefs.end(); return true; }
+  StoredEnrollmentRecord record{};
+  const bool read=prefs.getBytesLength("state")==sizeof(record)&&
+    prefs.getBytes("state",&record,sizeof(record))==sizeof(record);
+  prefs.end();
+  if(!read||record.magic!=ENROLLMENT_RECORD_MAGIC||record.checksum!=enrollmentRecordChecksum(record)||
+     record.phase>STORED_ENROLLMENT_SENSOR_ACTIVE||record.requestId[36]!='\0'||record.failureCode[31]!='\0')return false;
+  if(record.phase==STORED_ENROLLMENT_NONE) {
+    if(record.templateId||record.requestId[0]||record.failureCode[0])return false;
+    enrollmentState_={}; enrollmentState_.phase=DeviceEnrollmentPhase::NONE; return true;
+  }
+  if(!enrollmentUuid(record.requestId))return false;
+  if(record.phase==STORED_ENROLLMENT_CLAIMED) {
+    if(record.templateId||record.failureCode[0])return false;
+    enrollmentState_.phase=DeviceEnrollmentPhase::CLAIMED;
+  } else if(record.phase==STORED_ENROLLMENT_SENSOR_ACTIVE) {
+    if(record.templateId||record.failureCode[0])return false;
+    enrollmentState_.phase=DeviceEnrollmentPhase::SENSOR_ACTIVE;
+  } else if(record.phase==STORED_ENROLLMENT_COMPLETE) {
+    if(record.templateId<1||record.templateId>127||record.failureCode[0])return false;
+    enrollmentState_.phase=DeviceEnrollmentPhase::COMPLETE_PENDING;
+    enrollmentState_.templateId=record.templateId;
+  } else if(record.phase==STORED_ENROLLMENT_FAILURE) {
+    if(record.templateId||!acceptedEnrollmentFailureCode(record.failureCode))return false;
+    enrollmentState_.phase=DeviceEnrollmentPhase::FAILURE_PENDING;
+    snprintf(enrollmentState_.failureCode,sizeof(enrollmentState_.failureCode),"%s",record.failureCode);
+  } else {
+    if(record.templateId>127||record.failureCode[0])return false;
+    enrollmentState_.phase=DeviceEnrollmentPhase::REVIEW_REQUIRED;
+    enrollmentState_.templateId=record.templateId;
+  }
+  memcpy(enrollmentState_.requestId,record.requestId,sizeof(enrollmentState_.requestId));
+  return true;
+}
+
+bool BackendManager::saveEnrollmentState(const DeviceEnrollmentState &state) {
+  if(!enrollmentStorageReady_)return false;
+  StoredEnrollmentRecord record{};
+  record.magic=ENROLLMENT_RECORD_MAGIC;
+  switch(state.phase) {
+    case DeviceEnrollmentPhase::NONE: record.phase=STORED_ENROLLMENT_NONE; break;
+    case DeviceEnrollmentPhase::CLAIMED: record.phase=STORED_ENROLLMENT_CLAIMED; break;
+    case DeviceEnrollmentPhase::SENSOR_ACTIVE: record.phase=STORED_ENROLLMENT_SENSOR_ACTIVE; break;
+    case DeviceEnrollmentPhase::COMPLETE_PENDING: record.phase=STORED_ENROLLMENT_COMPLETE; break;
+    case DeviceEnrollmentPhase::FAILURE_PENDING: record.phase=STORED_ENROLLMENT_FAILURE; break;
+    case DeviceEnrollmentPhase::REVIEW_REQUIRED: record.phase=STORED_ENROLLMENT_REVIEW; break;
+    default:return false;
+  }
+  if(state.phase!=DeviceEnrollmentPhase::NONE) {
+    if(!enrollmentUuid(state.requestId))return false;
+    memcpy(record.requestId,state.requestId,sizeof(record.requestId));
+  }
+  if(state.phase==DeviceEnrollmentPhase::COMPLETE_PENDING) {
+    if(state.templateId<1||state.templateId>127)return false;
+    record.templateId=state.templateId;
+  }
+  if(state.phase==DeviceEnrollmentPhase::REVIEW_REQUIRED) {
+    if(state.templateId>127)return false;
+    record.templateId=state.templateId;
+  }
+  if(state.phase==DeviceEnrollmentPhase::FAILURE_PENDING) {
+    if(!acceptedEnrollmentFailureCode(state.failureCode))return false;
+    snprintf(record.failureCode,sizeof(record.failureCode),"%s",state.failureCode);
+  }
+  record.checksum=enrollmentRecordChecksum(record);
+  Preferences prefs;
+  if(!prefs.begin("backend_enroll",false))return false;
+  const bool written=prefs.putBytes("state",&record,sizeof(record))==sizeof(record);
+  StoredEnrollmentRecord verify{};
+  const bool verified=written&&prefs.getBytesLength("state")==sizeof(verify)&&
+    prefs.getBytes("state",&verify,sizeof(verify))==sizeof(verify)&&
+    !memcmp(&record,&verify,sizeof(record));
+  prefs.end();
+  if(verified) { enrollmentState_=state; return true; }
+  return false;
+}
+
+bool BackendManager::clearEnrollmentState() {
+  DeviceEnrollmentState empty{}; empty.phase=DeviceEnrollmentPhase::NONE;
+  return saveEnrollmentState(empty);
+}
+
+EnrollmentDuplicateVerdict BackendManager::authorizeEnrollmentDuplicate(const char *requestId,uint8_t matchedTemplateId,
+    uint8_t &templateCount,uint8_t &templateLimit) {
+  templateCount=0;
+  templateLimit=0;
+#if !BACKEND_MODE_MOCK && SMART_DEVICE_CONFIGURED
+  if(mode_!=ProviderMode::SUPABASE||!WiFi.isConnected()||!requestId||
+     !enrollmentUuid(requestId)||matchedTemplateId<1||matchedTemplateId>127)return EnrollmentDuplicateVerdict::NOT_AUTHORIZED;
+  char body[192];
+  snprintf(body,sizeof(body),"{\"action\":\"check_duplicate\",\"device_id\":\"%s\",\"request_id\":\"%s\",\"template_id\":%u}",DEVICE_ID,requestId,matchedTemplateId);
+  String response;
+  if(postAuthenticatedFunction("fingerprint-enrollment",body,response)!=200)return EnrollmentDuplicateVerdict::NOT_AUTHORIZED;
+  cJSON *json=cJSON_ParseWithOpts(response.c_str(),nullptr,true);
+  if(!json)return EnrollmentDuplicateVerdict::NOT_AUTHORIZED;
+  const char *result=textField(json,"result");
+  const cJSON *templateField=cJSON_GetObjectItemCaseSensitive(json,"template_id");
+  const bool sameRequest=!strcmp(textField(json,"request_id"),requestId);
+  const bool sameTemplate=cJSON_IsNumber(templateField)&&
+    templateField->valuedouble==static_cast<double>(matchedTemplateId);
+  uint8_t count=0,limit=0;
+  const bool validCounts=readBoundedCountField(json,"template_count",count)&&
+    readBoundedCountField(json,"max_templates",limit);
+  EnrollmentDuplicateVerdict verdict=EnrollmentDuplicateVerdict::NOT_AUTHORIZED;
+  if(!strcmp(result,"ALLOW_DUPLICATE")&&sameRequest&&sameTemplate&&validCounts&&
+     limit>=1&&limit<=5&&count>=1&&count<limit){
+    templateCount=count;templateLimit=limit;
+    verdict=EnrollmentDuplicateVerdict::ALLOWED;
+  }else if(!strcmp(result,"MAX_TEMPLATES_REACHED")&&sameRequest&&sameTemplate&&validCounts&&
+     limit>=1&&limit<=5&&count>=limit){
+    // The student's finger matched, so this is the same person at the cap, not
+    // a foreign template. Carry the server numbers through for the display.
+    templateCount=count;templateLimit=limit;
+    verdict=EnrollmentDuplicateVerdict::MAX_TEMPLATES_REACHED;
+  }
+  cJSON_Delete(json);
+  return verdict;
+#else
+  (void)requestId;(void)matchedTemplateId;(void)templateCount;(void)templateLimit;
+  return EnrollmentDuplicateVerdict::NOT_AUTHORIZED;
+#endif
+}
+
+bool BackendManager::refreshMappedTemplateSlots() {
+  mappedTemplateSlotsReady_=false;
+#if !BACKEND_MODE_MOCK && SMART_DEVICE_CONFIGURED
+  if(mode_!=ProviderMode::SUPABASE||!WiFi.isConnected())return false;
+  char body[128];
+  const int bodySize=snprintf(body,sizeof(body),
+    "{\"action\":\"list_mappings\",\"device_id\":\"%s\"}",DEVICE_ID);
+  if(bodySize<0||bodySize>=static_cast<int>(sizeof(body)))return false;
+  String response;
+  if(postAuthenticatedFunction("fingerprint-enrollment",body,response)!=200)return false;
+  cJSON *json=cJSON_ParseWithOpts(response.c_str(),nullptr,true);
+  if(!json)return false;
+  const cJSON *ids=cJSON_GetObjectItemCaseSensitive(json,"template_ids");
+  bool valid=!strcmp(textField(json,"result"),"OK")&&cJSON_IsArray(ids)&&cJSON_GetArraySize(ids)<=127;
+  uint8_t slots[16]={};
+  if(valid) {
+    const cJSON *item=nullptr;
+    cJSON_ArrayForEach(item,ids) {
+      if(!cJSON_IsNumber(item)||item->valuedouble<1||item->valuedouble>127||
+         item->valuedouble!=static_cast<double>(static_cast<uint8_t>(item->valuedouble))) {
+        valid=false;
+        break;
+      }
+      const uint8_t templateId=static_cast<uint8_t>(item->valuedouble);
+      const uint8_t mask=static_cast<uint8_t>(1U<<(templateId%8));
+      if(slots[templateId/8]&mask) {
+        valid=false;
+        break;
+      }
+      slots[templateId/8]|=mask;
+    }
+  }
+  cJSON_Delete(json);
+  if(!valid)return false;
+  memcpy(mappedTemplateSlots_,slots,sizeof(mappedTemplateSlots_));
+  mappedTemplateSlotsReady_=true;
+  return true;
+#else
+  return false;
+#endif
+}
+
+bool BackendManager::isTemplateMapped(uint8_t templateId) const {
+  if(!mappedTemplateSlotsReady_||templateId<1||templateId>127)return false;
+  return (mappedTemplateSlots_[templateId/8]&(1U<<(templateId%8)))!=0;
+}
+
+bool BackendManager::reconcileTemplateSlots(const uint8_t sensorBitmap[16],bool &mismatch) const {
+  mismatch=false;
+  // No server answer means "unknown", never "empty". Returning false keeps the
+  // caller from acting on a sensor picture the server cannot confirm.
+  if(!sensorBitmap||!mappedTemplateSlotsReady_)return false;
+  for(uint8_t slot=1;slot<=127;++slot){
+    const bool sensorOccupied=(sensorBitmap[slot/8]&(1U<<(slot%8)))!=0;
+    const bool serverMapped=isTemplateMapped(slot);
+    if(sensorOccupied!=serverMapped){mismatch=true;return true;}
+  }
+  return true;
+}
+
+EnrollmentClaimCheck BackendManager::refreshEnrollmentClaim() {
+#if !BACKEND_MODE_MOCK && SMART_DEVICE_CONFIGURED
+  if(mode_!=ProviderMode::SUPABASE||!WiFi.isConnected()||!enrollmentStorageReady_||
+     enrollmentState_.phase!=DeviceEnrollmentPhase::CLAIMED||
+     !enrollmentUuid(enrollmentState_.requestId))return EnrollmentClaimCheck::RETRY_LATER;
+  char body[128];
+  snprintf(body,sizeof(body),"{\"action\":\"claim\",\"device_id\":\"%s\"}",DEVICE_ID);
+  String response;
+  if(postAuthenticatedFunction("fingerprint-enrollment",body,response)!=200)return EnrollmentClaimCheck::RETRY_LATER;
+  cJSON *json=cJSON_ParseWithOpts(response.c_str(),nullptr,true);
+  if(!json)return EnrollmentClaimCheck::RETRY_LATER;
+  const char *result=textField(json,"result");
+  const char *requestId=textField(json,"request_id");
+  const bool sameClaim=!strcmp(result,"PENDING")&&!strcmp(requestId,enrollmentState_.requestId);
+  uint8_t templateCount=0,maxTemplates=0;
+  // The server owns the per-student template limit. Accept any plausible value
+  // instead of assuming five, so a pilot limit change cannot be misread as a
+  // malformed receipt.
+  const bool validCounts=readBoundedCountField(json,"template_count",templateCount)&&
+    readBoundedCountField(json,"max_templates",maxTemplates)&&
+    maxTemplates>=1&&maxTemplates<=5&&templateCount<=127;
+  if(sameClaim&&validCounts){enrollmentTemplateCount_=templateCount;enrollmentTemplateLimit_=maxTemplates;}
+  const bool blocked=!strcmp(result,"REVIEW_REQUIRED")||!strcmp(result,"NONE")||
+    (!strcmp(result,"PENDING")&&!sameClaim);
+  cJSON_Delete(json);
+  if(sameClaim){
+    if(!validCounts)return EnrollmentClaimCheck::RETRY_LATER;
+    if(templateCount<maxTemplates)return EnrollmentClaimCheck::CONFIRMED;
+    // The student already holds the server-authorized maximum. Keep the claim so
+    // the caller can report the refusal explicitly; clearing it here would leave
+    // the request stuck at CLAIMED with no record of why nothing happened.
+    return EnrollmentClaimCheck::AT_TEMPLATE_LIMIT;
+  }
+  // A lost, expired, replaced or review-blocked claim must never reach the
+  // sensor: the capture would store a template the server cannot map.
+  if(blocked){clearEnrollmentState();return EnrollmentClaimCheck::CLEARED;}
+  return EnrollmentClaimCheck::RETRY_LATER;
+#else
+  return EnrollmentClaimCheck::RETRY_LATER;
+#endif
+}
+
+bool BackendManager::markEnrollmentSensorStarted(const char *requestId) {
+  if(!enrollmentStorageReady_||enrollmentState_.phase!=DeviceEnrollmentPhase::CLAIMED||
+     !requestId||strcmp(enrollmentState_.requestId,requestId))return false;
+  DeviceEnrollmentState next=enrollmentState_;
+  next.phase=DeviceEnrollmentPhase::SENSOR_ACTIVE;
+  return saveEnrollmentState(next);
+}
+
+bool BackendManager::abortEnrollmentSensorStart(const char *requestId) {
+  if(!enrollmentStorageReady_||enrollmentState_.phase!=DeviceEnrollmentPhase::SENSOR_ACTIVE||
+     !requestId||strcmp(enrollmentState_.requestId,requestId))return false;
+  DeviceEnrollmentState next=enrollmentState_;
+  next.phase=DeviceEnrollmentPhase::CLAIMED;
+  next.templateId=0;
+  next.failureCode[0]='\0';
+  return saveEnrollmentState(next);
+}
+
+bool BackendManager::queueEnrollmentCompletion(const char *requestId,uint8_t templateId) {
+  if(!enrollmentStorageReady_||enrollmentState_.phase!=DeviceEnrollmentPhase::SENSOR_ACTIVE||
+     !requestId||strcmp(enrollmentState_.requestId,requestId)||templateId<1||templateId>127)return false;
+  DeviceEnrollmentState next=enrollmentState_;
+  next.phase=DeviceEnrollmentPhase::COMPLETE_PENDING;
+  next.templateId=templateId;
+  next.failureCode[0]='\0';
+  return saveEnrollmentState(next);
+}
+
+bool BackendManager::queueEnrollmentFailure(const char *requestId,const char *failureCode) {
+  if(!enrollmentStorageReady_||(enrollmentState_.phase!=DeviceEnrollmentPhase::CLAIMED&&enrollmentState_.phase!=DeviceEnrollmentPhase::SENSOR_ACTIVE)||
+     !requestId||strcmp(enrollmentState_.requestId,requestId)||!acceptedEnrollmentFailureCode(failureCode))return false;
+  DeviceEnrollmentState next=enrollmentState_;
+  next.phase=DeviceEnrollmentPhase::FAILURE_PENDING;
+  next.templateId=0;
+  snprintf(next.failureCode,sizeof(next.failureCode),"%s",failureCode);
+  return saveEnrollmentState(next);
+}
+
+void BackendManager::setEnrollmentMaxTemplatesNotice(uint8_t templateCount,uint8_t templateLimit,uint8_t matchedSlot) {
+  maxTemplatesNotice_.templateCount=templateCount;
+  maxTemplatesNotice_.templateLimit=templateLimit;
+  maxTemplatesNotice_.matchedSlot=matchedSlot;
+}
+
+EnrollmentSyncEvent BackendManager::syncEnrollment(uint8_t &confirmedTemplateId) {
+  confirmedTemplateId=0;
+#if !BACKEND_MODE_MOCK && SMART_DEVICE_CONFIGURED
+  if(mode_!=ProviderMode::SUPABASE||!WiFi.isConnected()||!enrollmentStorageReady_||
+     static_cast<int32_t>(millis()-nextEnrollmentSyncAt_)<0)return EnrollmentSyncEvent::NONE;
+  nextEnrollmentSyncAt_=millis()+6500UL;
+  char body[256];
+  if(enrollmentState_.phase==DeviceEnrollmentPhase::NONE) {
+    snprintf(body,sizeof(body),"{\"action\":\"claim\",\"device_id\":\"%s\"}",DEVICE_ID);
+    String response;
+    if(postAuthenticatedFunction("fingerprint-enrollment",body,response)!=200)return EnrollmentSyncEvent::NONE;
+    cJSON *json=cJSON_ParseWithOpts(response.c_str(),nullptr,true); if(!json)return EnrollmentSyncEvent::NONE;
+    const char *result=textField(json,"result");
+    if(!strcmp(result,"NONE")) { cJSON_Delete(json); return EnrollmentSyncEvent::NONE; }
+    if(!strcmp(result,"REVIEW_REQUIRED")) { cJSON_Delete(json); return EnrollmentSyncEvent::REVIEW_REQUIRED; }
+    const char *requestId=textField(json,"request_id");
+    uint8_t templateCount=0,maxTemplates=0;
+    const bool validCounts=readBoundedCountField(json,"template_count",templateCount)&&
+      readBoundedCountField(json,"max_templates",maxTemplates)&&
+      maxTemplates>=1&&maxTemplates<=5&&templateCount<=127;
+    if(strcmp(result,"PENDING")||!enrollmentUuid(requestId)||!validCounts) { cJSON_Delete(json); return EnrollmentSyncEvent::NONE; }
+    enrollmentTemplateCount_=templateCount;
+    enrollmentTemplateLimit_=maxTemplates;
+    if(templateCount>=maxTemplates) {
+      DeviceEnrollmentState refusal{}; refusal.phase=DeviceEnrollmentPhase::FAILURE_PENDING;
+      snprintf(refusal.requestId,sizeof(refusal.requestId),"%s",requestId);
+      snprintf(refusal.failureCode,sizeof(refusal.failureCode),"%s","MAX_TEMPLATES_REACHED");
+      const bool saved=saveEnrollmentState(refusal); cJSON_Delete(json);
+      if(!saved)return EnrollmentSyncEvent::NONE;
+      setEnrollmentMaxTemplatesNotice(templateCount,maxTemplates,0);
+      return EnrollmentSyncEvent::MAX_TEMPLATES_REFUSED;
+    }
+    DeviceEnrollmentState claimed{}; claimed.phase=DeviceEnrollmentPhase::CLAIMED;
+    snprintf(claimed.requestId,sizeof(claimed.requestId),"%s",requestId);
+    const bool saved=saveEnrollmentState(claimed); cJSON_Delete(json);
+    if(!saved)return EnrollmentSyncEvent::NONE;
+    return EnrollmentSyncEvent::REQUEST_CLAIMED;
+  }
+  // REVIEW_REQUIRED blocks new work from the server side already; probing the
+  // claim is how a terminal learns that Direction resolved the review.
+  if(enrollmentState_.phase==DeviceEnrollmentPhase::REVIEW_REQUIRED) {
+    snprintf(body,sizeof(body),"{\"action\":\"claim\",\"device_id\":\"%s\"}",DEVICE_ID);
+    String response;
+    if(postAuthenticatedFunction("fingerprint-enrollment",body,response)!=200)return EnrollmentSyncEvent::NONE;
+    cJSON *json=cJSON_ParseWithOpts(response.c_str(),nullptr,true); if(!json)return EnrollmentSyncEvent::NONE;
+    const char *result=textField(json,"result");
+    const char *requestId=textField(json,"request_id");
+    if(!strcmp(result,"REVIEW_REQUIRED")) { cJSON_Delete(json); return EnrollmentSyncEvent::NONE; }
+    if(!strcmp(result,"NONE")) {
+      cJSON_Delete(json);
+      return clearEnrollmentState()?EnrollmentSyncEvent::REVIEW_RESOLVED:EnrollmentSyncEvent::NONE;
+    }
+    uint8_t templateCount=0,maxTemplates=0;
+    const bool validCounts=readBoundedCountField(json,"template_count",templateCount)&&
+      readBoundedCountField(json,"max_templates",maxTemplates)&&
+      maxTemplates>=1&&maxTemplates<=5&&templateCount<=127;
+    if(strcmp(result,"PENDING")||!enrollmentUuid(requestId)||!validCounts) { cJSON_Delete(json); return EnrollmentSyncEvent::NONE; }
+    enrollmentTemplateCount_=templateCount;
+    enrollmentTemplateLimit_=maxTemplates;
+    if(templateCount>=maxTemplates) {
+      DeviceEnrollmentState refusal{}; refusal.phase=DeviceEnrollmentPhase::FAILURE_PENDING;
+      snprintf(refusal.requestId,sizeof(refusal.requestId),"%s",requestId);
+      snprintf(refusal.failureCode,sizeof(refusal.failureCode),"%s","MAX_TEMPLATES_REACHED");
+      const bool saved=saveEnrollmentState(refusal); cJSON_Delete(json);
+      if(!saved)return EnrollmentSyncEvent::NONE;
+      setEnrollmentMaxTemplatesNotice(templateCount,maxTemplates,0);
+      return EnrollmentSyncEvent::MAX_TEMPLATES_REFUSED;
+    }
+    DeviceEnrollmentState claimed{}; claimed.phase=DeviceEnrollmentPhase::CLAIMED;
+    snprintf(claimed.requestId,sizeof(claimed.requestId),"%s",requestId);
+    const bool saved=saveEnrollmentState(claimed); cJSON_Delete(json);
+    return saved?EnrollmentSyncEvent::REQUEST_CLAIMED:EnrollmentSyncEvent::NONE;
+  }
+  if(enrollmentState_.phase==DeviceEnrollmentPhase::CLAIMED||
+     enrollmentState_.phase==DeviceEnrollmentPhase::STORAGE_BLOCKED)return EnrollmentSyncEvent::NONE;
+  if(enrollmentState_.phase==DeviceEnrollmentPhase::SENSOR_ACTIVE) {
+    DeviceEnrollmentState uncertain=enrollmentState_;
+    uncertain.phase=DeviceEnrollmentPhase::FAILURE_PENDING;
+    uncertain.failureCode[0]='\0';
+    snprintf(uncertain.failureCode,sizeof(uncertain.failureCode),"%s","TEMPLATE_STATE_UNCERTAIN");
+    return saveEnrollmentState(uncertain)?EnrollmentSyncEvent::REVIEW_REQUIRED:EnrollmentSyncEvent::NONE;
+  }
+  if(enrollmentState_.phase==DeviceEnrollmentPhase::COMPLETE_PENDING) {
+    snprintf(body,sizeof(body),"{\"action\":\"complete\",\"device_id\":\"%s\",\"request_id\":\"%s\",\"template_id\":%u}",
+      DEVICE_ID,enrollmentState_.requestId,enrollmentState_.templateId);
+    String response;
+    const int status=postAuthenticatedFunction("fingerprint-enrollment",body,response);
+    if(status==409) {
+      DeviceEnrollmentState review=enrollmentState_;
+      review.phase=DeviceEnrollmentPhase::REVIEW_REQUIRED;
+      if(saveEnrollmentState(review))return EnrollmentSyncEvent::REVIEW_REQUIRED;
+      return EnrollmentSyncEvent::NONE;
+    }
+    if(status!=200)return EnrollmentSyncEvent::NONE;
+    cJSON *json=cJSON_ParseWithOpts(response.c_str(),nullptr,true); if(!json)return EnrollmentSyncEvent::NONE;
+    const cJSON *templateField=cJSON_GetObjectItemCaseSensitive(json,"template_id");
+    const bool confirmed=!strcmp(textField(json,"result"),"ENROLLED")&&
+      !strcmp(textField(json,"request_id"),enrollmentState_.requestId)&&cJSON_IsNumber(templateField)&&
+      templateField->valuedouble==enrollmentState_.templateId;
+    if(confirmed) {
+      const uint8_t id=enrollmentState_.templateId;
+      const bool cleared=clearEnrollmentState();
+      cJSON_Delete(json);
+      if(cleared) { confirmedTemplateId=id; return EnrollmentSyncEvent::ENROLLED; }
+      return EnrollmentSyncEvent::NONE;
+    }
+    cJSON_Delete(json); return EnrollmentSyncEvent::NONE;
+  }
+  if(enrollmentState_.phase==DeviceEnrollmentPhase::FAILURE_PENDING) {
+    snprintf(body,sizeof(body),"{\"action\":\"fail\",\"device_id\":\"%s\",\"request_id\":\"%s\",\"failure_code\":\"%s\"}",
+      DEVICE_ID,enrollmentState_.requestId,enrollmentState_.failureCode);
+    String response; const int status=postAuthenticatedFunction("fingerprint-enrollment",body,response);
+    if(status!=200){
+      // Only a retryable status stays pending; a closed request can never
+      // accept this report, so keep the terminal blocked for Direction.
+      if(status==409||status==404){
+        DeviceEnrollmentState review=enrollmentState_;
+        review.phase=DeviceEnrollmentPhase::REVIEW_REQUIRED;
+        if(saveEnrollmentState(review))return EnrollmentSyncEvent::REVIEW_REQUIRED;
+      }
+      return EnrollmentSyncEvent::NONE;
+    }
+    cJSON *json=cJSON_ParseWithOpts(response.c_str(),nullptr,true); if(!json)return EnrollmentSyncEvent::NONE;
+    const char *result=textField(json,"result");
+    const bool sameRequest=!strcmp(textField(json,"request_id"),enrollmentState_.requestId);
+    const bool uncertain=!strcmp(enrollmentState_.failureCode,"TEMPLATE_STATE_UNCERTAIN")||
+      !strcmp(enrollmentState_.failureCode,"SLOT_MAPPING_MISMATCH");
+    if(uncertain&&sameRequest&&(!strcmp(result,"REVIEW_REQUIRED")||!strcmp(result,"REVIEW_RESOLVED"))){
+      const char *reviewId=textField(json,"review_id");
+      const char *reviewStatus=textField(json,"review_status");
+      const char *failureCode=textField(json,"failure_code");
+      const cJSON *templateField=cJSON_GetObjectItemCaseSensitive(json,"template_id");
+      const bool hasKnownTemplate=cJSON_IsNumber(templateField)&&templateField->valuedouble>=1&&
+        templateField->valuedouble<=127&&templateField->valuedouble==static_cast<double>(static_cast<uint8_t>(templateField->valuedouble));
+      const bool unknownTemplate=cJSON_IsNull(templateField)||!templateField;
+      const bool validReview=enrollmentUuid(reviewId)&&
+        (!strcmp(failureCode,"TEMPLATE_STATE_UNCERTAIN")||!strcmp(failureCode,"MAPPING_CONFLICT")||
+         !strcmp(failureCode,"STUDENT_UNAVAILABLE")||!strcmp(failureCode,"SLOT_MAPPING_MISMATCH"))&&
+        (hasKnownTemplate||unknownTemplate)&&
+        ((!strcmp(result,"REVIEW_REQUIRED")&&!strcmp(reviewStatus,"OPEN"))||
+         (!strcmp(result,"REVIEW_RESOLVED")&&!strcmp(reviewStatus,"RESOLVED")));
+      if(validReview){
+        const bool reviewResolved=!strcmp(result,"REVIEW_RESOLVED");
+        const uint8_t reviewTemplate=hasKnownTemplate?static_cast<uint8_t>(templateField->valuedouble):0;
+        cJSON_Delete(json);
+        if(reviewResolved)
+          return clearEnrollmentState()?EnrollmentSyncEvent::REVIEW_RESOLVED:EnrollmentSyncEvent::NONE;
+        DeviceEnrollmentState review=enrollmentState_;
+        review.phase=DeviceEnrollmentPhase::REVIEW_REQUIRED;
+        review.templateId=reviewTemplate;
+        review.failureCode[0]='\0';
+        return saveEnrollmentState(review)?EnrollmentSyncEvent::REVIEW_REQUIRED:EnrollmentSyncEvent::NONE;
+      }
+      cJSON_Delete(json); return EnrollmentSyncEvent::NONE;
+    }
+    const char *requestStatus=textField(json,"request_status");
+    const cJSON *completedTemplateField=cJSON_GetObjectItemCaseSensitive(json,"template_id");
+    const bool validCompletedTemplate=cJSON_IsNumber(completedTemplateField)&&
+      completedTemplateField->valuedouble>=1&&completedTemplateField->valuedouble<=127&&
+      completedTemplateField->valuedouble==static_cast<double>(static_cast<uint8_t>(completedTemplateField->valuedouble));
+    const bool alreadyEnrolled=uncertain&&sameRequest&&!strcmp(result,"ALREADY_ENROLLED")&&
+      !strcmp(requestStatus,"COMPLETED")&&validCompletedTemplate;
+    if(alreadyEnrolled){
+      const uint8_t id=static_cast<uint8_t>(completedTemplateField->valuedouble);
+      cJSON_Delete(json);
+      if(clearEnrollmentState()) { confirmedTemplateId=id; return EnrollmentSyncEvent::ENROLLED; }
+      return EnrollmentSyncEvent::NONE;
+    }
+    const bool failed=!uncertain&&!strcmp(result,"FAILED")&&sameRequest&&
+      !strcmp(textField(json,"failure_code"),enrollmentState_.failureCode);
+    const bool closedRequest=!uncertain&&sameRequest&&
+      (!strcmp(requestStatus,"EXPIRED")||!strcmp(requestStatus,"FAILED")||!strcmp(requestStatus,"COMPLETED"))&&
+      (!strcmp(result,"REQUEST_CLOSED")||!strcmp(result,"REQUEST_EXPIRED")||!strcmp(result,"REQUEST_NOT_CLAIMED"));
+    cJSON_Delete(json);
+    if(failed&&clearEnrollmentState())return EnrollmentSyncEvent::FAILED;
+    if(closedRequest&&clearEnrollmentState())return EnrollmentSyncEvent::FAILED;
+  }
+#else
+  (void)confirmedTemplateId;
+#endif
+  return EnrollmentSyncEvent::NONE;
+}
+
 bool BackendManager::authenticateDevice() {
 #if !BACKEND_MODE_MOCK && SMART_DEVICE_CONFIGURED
   if(!WiFi.isConnected())return false;
@@ -139,11 +646,16 @@ bool BackendManager::authenticateDevice() {
 }
 
 int BackendManager::postAuthenticatedRpc(const char *body,String &response) {
+  return postAuthenticatedFunction("device-attendance",body,response);
+}
+
+int BackendManager::postAuthenticatedFunction(const char *functionName,const char *body,String &response) {
 #if !BACKEND_MODE_MOCK && SMART_DEVICE_CONFIGURED
+  if(!functionName||!functionName[0]||!body)return -1;
   if(!accessToken_[0]||static_cast<int32_t>(millis()-accessTokenExpiresAt_)>=0){
     accessToken_[0]='\0';if(!authenticateDevice())return -1;
   }
-  String url=String(SMART_SUPABASE_URL)+"/functions/v1/device-attendance";
+  String url=String(SMART_SUPABASE_URL)+"/functions/v1/"+functionName;
   int status=postJson(url,(String("Bearer ")+accessToken_).c_str(),body,response);
   if(status==401){
     accessToken_[0]='\0';if(!authenticateDevice())return status;
@@ -151,7 +663,7 @@ int BackendManager::postAuthenticatedRpc(const char *body,String &response) {
   }
   return status;
 #else
-  (void)body;(void)response;return -1;
+  (void)functionName;(void)body;(void)response;return -1;
 #endif
 }
 
@@ -192,9 +704,15 @@ bool BackendManager::syncPending(AttendanceReply &reply,bool force) {
   String response; const int httpStatus=postAuthenticatedRpc(body,response);
   if(httpStatus==400||httpStatus==403||httpStatus==404||httpStatus==409||httpStatus==415){
     const bool configChanged=httpStatus==409 && (response.indexOf("CONFIGURATION_CHANGED")>=0 || response.indexOf("CONFIGURATION_CHANGED_REVIEW")>=0);
-    if(!queue_.quarantine(event.eventId,configChanged?"CONFIGURATION_CHANGED":(httpStatus==409?"DIRECTION_REVIEW":"PERMANENT_SERVER_REJECTION"))) return false;
+    bool rejected=false;
+    if(httpStatus==409){
+      cJSON *detail=cJSON_ParseWithOpts(response.c_str(),nullptr,true);
+      if(detail){rejected=!strcmp(textField(detail,"result"),"REJECTED");cJSON_Delete(detail);}
+    }
+    const bool review=httpStatus==409 && !rejected;
+    if(!queue_.quarantine(event.eventId,configChanged?"CONFIGURATION_CHANGED":(review?"DIRECTION_REVIEW":"PERMANENT_SERVER_REJECTION"))) return false;
     if(configChanged){configurationStale_=true;nextClockSyncAt_=millis();}
-    reply={httpStatus==409?AttendanceResult::REVIEW_REQUIRED:AttendanceResult::REJECTED,PreviousLessonStatus::UNKNOWN,httpStatus==409?(configChanged?"CONFIGURATION MODIFIEE":"VOIR DIRECTION"):"EVENEMENT REFUSE"};
+    reply={review?AttendanceResult::REVIEW_REQUIRED:AttendanceResult::REJECTED,PreviousLessonStatus::UNKNOWN,review?(configChanged?"CONFIGURATION MODIFIEE":"VOIR DIRECTION"):"EVENEMENT REFUSE"};
     retryDelayMs_=5000; nextQueueSyncAt_=millis()+1000; return true;
   }
   if(httpStatus!=200)return false;

@@ -18,6 +18,13 @@ class AttendanceQueue {
   bool acknowledge(const char *eventId);
   bool quarantine(const char *eventId, const char *reason);
   bool recover(const char *eventId);
+  bool archive(const char *eventId);
+  bool quarantineId(uint8_t index, char *out, size_t capacity) const;
+  bool archiveId(uint8_t index, char *out, size_t capacity);
+  uint8_t archivedCount();
+  bool restoreArchived(const char *eventId);
+  bool exportArchived(const char *eventId, Print &output);
+  bool releaseArchived(const char *eventId);
   bool ready() const { return ready_; }
   uint8_t size() const;
   uint8_t quarantinedCount() const;
@@ -48,4 +55,10 @@ class AttendanceQueue {
   bool save();
   static uint32_t checksum(const PersistedState &state);
   int find(const char *eventId) const;
+  bool readArchive(uint8_t slot, StoredEvent &out);
+  int findArchive(const char *eventId);
+  bool archiveKey(uint8_t slot, char *key, size_t capacity) const;
+  struct ArchiveRecord { StoredEvent event; uint32_t checksum; };
+  static uint32_t archiveChecksum(const StoredEvent &event);
+  static bool sameStoredEvent(const StoredEvent &a,const StoredEvent &b);
 };
