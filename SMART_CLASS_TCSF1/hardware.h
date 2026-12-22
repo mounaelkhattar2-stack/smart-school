@@ -15,6 +15,7 @@ class Hardware {
   void updateBuzzer();
   void updateButtons();
   bool takeEnrollPress();
+  bool takeReservedPress();
   bool reservedButtonDown() const;
   bool enrollButtonDown() const;
  private:

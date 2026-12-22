@@ -22,6 +22,7 @@ ScheduleManager schedule;
 SerialCommandReader commandReader;
 
 static bool enrollmentActive=false;
+static uint8_t infoPage=0;
 static bool scanLatched=false;
 static uint32_t lastIdleRefresh=0;
 static uint32_t lastEventAt=0;
@@ -158,9 +159,16 @@ static void showIdle(){
   else snprintf(row2,sizeof(row2),"AUCUN COURS PREVU");
 #else
   char row1[32];char row2[48];
-  snprintf(row1,sizeof(row1),"SMART SCHOOL");
-  if(backend.pendingCount())snprintf(row2,sizeof(row2),"SYNC EN ATTENTE: %u",backend.pendingCount());
-  else snprintf(row2,sizeof(row2),rtc.utcNow()?"POSEZ LE DOIGT":"HORLOGE: SYNC...");
+  const uint32_t utc=rtc.utcNow();
+  if(utc){
+    const time_t t=utc;struct tm tm{};gmtime_r(&t,&tm);
+    static const char *days[]={"Dim","Lun","Mar","Mer","Jeu","Ven","Sam"};
+    snprintf(row1,sizeof(row1),"%s %02d/%02d %02d:%02d",days[tm.tm_wday],tm.tm_mday,tm.tm_mon+1,tm.tm_hour,tm.tm_min);
+    backend.formatIdleScheduleLine(utc,row2,sizeof(row2));
+  }else{
+    snprintf(row1,sizeof(row1),"SMART SCHOOL");
+    snprintf(row2,sizeof(row2),"HORLOGE: SYNC...");
+  }
 #endif
   display.displayShowIdle(row1,row2);
 }
@@ -168,7 +176,7 @@ static void showIdle(){
 static void finishFeedback(bool success){hardware.setLeds(success,!success);hardware.updateBuzzer();lastEventAt=millis();}
 static void attendanceAction(uint16_t templateId){
   StudentRecord student{};
-  if(!backend.resolveTemplate(templateId,student)){Serial.printf("Unknown/unmapped sensor template %u; no identity assigned.\n",templateId);display.displayShowMessage("EMPREINTE","INCONNUE",LCD_REJECTED);hardware.buzzerUnauthorized();finishFeedback(false);return;}
+  if(!backend.resolveTemplate(templateId,student)){Serial.printf("Unknown/unmapped sensor template %u; no identity assigned.\n",templateId);display.displayShowMessage("EMPREINTE","INCONNU",LCD_REJECTED);hardware.buzzerUnauthorized();finishFeedback(false);return;}
   uint32_t occurrence=0;
 #if BACKEND_MODE_MOCK
   if(!rtc.ready()){display.displayShowMessage("HORLOGE A REGLER","PRESENCE NON SAUV.",LCD_ERROR);hardware.buzzerError();finishFeedback(false);return;}
@@ -194,7 +202,8 @@ static void attendanceAction(uint16_t templateId){
       Serial.println("MOCK attendance simulated; no server confirmation.");
       finishFeedback(false);
 #else
-      display.displayShowMessage("PRESENCE VALIDEE",reply.accessReview?"VOIR DIRECTION":"Entrez",LCD_SUCCESS);hardware.buzzerSuccess();finishFeedback(true);
+      { const char *who=reply.studentFirstName[0]?reply.studentFirstName:"PRESENCE";
+        display.displayShowMessage(who,reply.accessReview?"VOIR DIRECTION":"ENTREE OK",LCD_SUCCESS);hardware.buzzerSuccess();finishFeedback(true); }
 #endif
       break;
     }
@@ -203,12 +212,18 @@ static void attendanceAction(uint16_t templateId){
       display.displayShowMessage("DOUBLON TEST","NON SYNCHRONISE",LCD_MESSAGE);
       Serial.println("MOCK duplicate; no server record.");finishFeedback(false);
 #else
-      display.displayShowMessage("DEJA ENREGISTRE","COURS ACTUEL",LCD_DUPLICATE);Serial.println("ALREADY_RECORDED: ce cours ne sera pas recompte.");hardware.buzzerDuplicate();finishFeedback(true);
+      { const char *who=reply.studentFirstName[0]?reply.studentFirstName:"PRESENCE";
+        display.displayShowMessage(who,"DEJA ENREGISTRE",LCD_DUPLICATE);Serial.println("ALREADY_RECORDED: ce cours ne sera pas recompte.");hardware.buzzerDuplicate();finishFeedback(true); }
 #endif
       break;
-    case AttendanceResult::PENDING: display.displayShowMessage("EN ATTENTE SYNC","NON CONFIRMEE",LCD_MESSAGE);Serial.println("PENDING: enregistrement local en attente de synchronisation, non confirme par Supabase.");hardware.buzzerPending();finishFeedback(false);break;
-    case AttendanceResult::REVIEW_REQUIRED: display.displayShowMessage("RETOUR A VALIDER","VOIR DIRECTION",LCD_MESSAGE);Serial.println("REVIEW_REQUIRED: validation Direction requise avant un nouvel enregistrement.");hardware.buzzerPreviousAbsence();finishFeedback(false);break;
-    case AttendanceResult::REJECTED: display.displayShowMessage("PRESENCE REFUSEE","VOIR SITE WEB",LCD_REJECTED);hardware.buzzerUnauthorized();finishFeedback(false);break;
+    case AttendanceResult::PENDING: display.displayShowMessage("SCAN ENREGISTRE","EN ATTENTE",LCD_MESSAGE);Serial.println("PENDING: enregistrement local en attente de synchronisation, non confirme par Supabase.");hardware.buzzerPending();finishFeedback(false);break;
+    case AttendanceResult::REVIEW_REQUIRED: display.displayShowMessage(reply.previousLesson==PreviousLessonStatus::ABSENT?"ABSENT":(reply.studentFirstName[0]?reply.studentFirstName:"BLOQUE"),"VOIR DIRECTION",LCD_MESSAGE);Serial.println("REVIEW_REQUIRED: validation Direction requise avant un nouvel enregistrement.");hardware.buzzerPreviousAbsence();finishFeedback(false);break;
+    case AttendanceResult::REJECTED:
+      { const bool noClass=!strcmp(reply.messageKey,"NO_ACTIVE_LESSON");
+        const bool unknown=!strcmp(reply.messageKey,"UNKNOWN_TEMPLATE");
+        const char *who=(!unknown&&reply.studentFirstName[0])?reply.studentFirstName:"EMPREINTE";
+        display.displayShowMessage(who,noClass?"PAS DE COURS":unknown?"INCONNU":"REFUSE",LCD_REJECTED);hardware.buzzerUnauthorized();finishFeedback(false); }
+      break;
     default: display.displayShowMessage("SCAN NON SAUVE",reply.message,LCD_ERROR);hardware.buzzerError();finishFeedback(false);break;
   }
   if(reply.result==AttendanceResult::CONFIRMED&&reply.accessReview){
@@ -499,7 +514,13 @@ void setup(){
 void loop(){
   char command[64];while(commandReader.readLine(command,sizeof(command)))handleCommand(command);
   hardware.updateButtons();
-  if(hardware.takeEnrollPress())beginEnrollment();
+  if(hardware.takeEnrollPress()){infoPage=0;beginEnrollment();}
+  if(hardware.takeReservedPress()&&!enrollmentActive){
+    infoPage=(infoPage+1)%3;
+    if(infoPage==1){char r2[24];snprintf(r2,sizeof(r2),"%s",network.statusFrench());display.displayShowMessage("WIFI",r2,LCD_MESSAGE);lastEventAt=millis();}
+    else if(infoPage==2){char r2[24];snprintf(r2,sizeof(r2),"%u EN ATTENTE",(unsigned)backend.pendingCount());display.displayShowMessage("HORS LIGNE",r2,LCD_MESSAGE);lastEventAt=millis();}
+    else{showIdle();}
+  }
   hardware.updateBuzzer();network.update();display.update();
   if(!enrollmentActive&&!scanLatched&&millis()-lastEventAt>6500){
     backend.synchronizeClock(rtc);
@@ -572,7 +593,7 @@ void loop(){
   }
   if(armedDeleteId&&millis()-deleteArmedAt>15000){armedDeleteId=0;deleteArmedAt=0;Serial.println("Deletion request expired; template retained.");}
   if(recoveryArmedAt&&millis()-recoveryArmedAt>15000){armedRecoveryEvent[0]='\0';recoveryArmedAt=0;Serial.println("Quarantined event recovery expired; event retained.");}
-  if(millis()-lastEventAt>6500&&display.state()!=LCD_IDLE&& !enrollmentActive){hardware.setLeds(false,false);showIdle();}
+  if(millis()-lastEventAt>3000&&display.state()!=LCD_IDLE&& !enrollmentActive){infoPage=0;hardware.setLeds(false,false);showIdle();}
   if(display.state()==LCD_IDLE&&millis()-lastIdleRefresh>1000){showIdle();lastIdleRefresh=millis();}
   if(enrollmentActive||!fingerprint.ready()){delay(10);return;}
   const uint8_t image=fingerprint.scan();

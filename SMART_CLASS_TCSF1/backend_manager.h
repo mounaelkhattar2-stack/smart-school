@@ -36,6 +36,7 @@ class BackendManager {
  public:
   void begin(bool networkAvailable);
   void synchronizeClock(RtcManager &clock);
+  bool formatIdleScheduleLine(uint32_t utcEpoch, char *out, size_t capacity) const;
   bool syncPending(AttendanceReply &reply, bool force = false);
   ProviderMode mode() const { return mode_; }
   const char *modeLabelFrench() const;

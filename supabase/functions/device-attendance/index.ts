@@ -70,7 +70,17 @@ Deno.serve(async (req: Request) => {
       if (profile) return reply(403, { error: 'DEVICE_NOT_AUTHORIZED' }, requestId);
       const { data, error } = await admin.rpc('service_get_device_time', { p_auth_user_id: user.id, p_device_id: device_id });
       if (error) return reply(error.code === '42501' ? 403 : 503, { error: error.code === '42501' ? 'DEVICE_NOT_AUTHORIZED' : 'TIME_UNAVAILABLE' }, requestId);
-      return reply(data?.message_key === 'RATE_LIMITED' ? 429 : 200, data || { error: 'EMPTY_RECEIPT' }, requestId);
+      let lessons: Array<{ day: string; start_time: string; end_time: string; subject_name: string }> = [];
+      if (data?.result === 'OK') {
+        const { data: dev } = await admin.from('registered_devices').select('class_id').eq('device_id', device_id).maybeSingle();
+        if (dev?.class_id) {
+          const { data: lessonRows } = await admin.from('lessons')
+            .select('day,start_time,end_time,subject_name')
+            .eq('class_id', dev.class_id).eq('is_active', true);
+          if (Array.isArray(lessonRows)) lessons = lessonRows;
+        }
+      }
+      return reply(data?.message_key === 'RATE_LIMITED' ? 429 : 200, data ? { ...data, lessons } : { error: 'EMPTY_RECEIPT' }, requestId);
     }
     const { data: device, error: deviceError } = await admin.from('registered_devices').select('device_id,class_id,configuration_version').eq('device_id', device_id)
       .eq('auth_user_id', user.id).eq('active', true).is('revoked_at', null).maybeSingle();
@@ -84,8 +94,20 @@ Deno.serve(async (req: Request) => {
     });
     if (error) return reply(error.code === '42501' ? 403 : 503, { error: error.code === '42501' ? 'DEVICE_NOT_AUTHORIZED' : 'SUBMISSION_UNAVAILABLE' }, requestId);
     if (!data) return reply(503, { error: 'EMPTY_RECEIPT' }, requestId);
+    let student_first_name = '';
+    if (data.message_key !== 'UNKNOWN_TEMPLATE') {
+      const { data: mapRow } = await admin.from('fingerprint_template_mappings')
+        .select('student_id').eq('device_id', device_id).eq('template_id', template_id)
+        .eq('active', true).is('revoked_at', null).maybeSingle();
+      if (mapRow?.student_id) {
+        const { data: stu } = await admin.from('students').select('full_name').eq('student_id', mapRow.student_id).maybeSingle();
+        if (stu?.full_name) {
+          student_first_name = String(stu.full_name).trim().split(/\s+/)[0].toUpperCase().slice(0, 15);
+        }
+      }
+    }
     const status = data.message_key === 'RATE_LIMITED' ? 429 : (data.message_key === 'CONFIGURATION_CHANGED_REVIEW' || data.permanent_error || data.result === 'REVIEW_REQUIRED') ? 409 : 200;
-    return reply(status, data, requestId);
+    return reply(status, { ...data, ...(student_first_name ? { student_first_name } : {}) }, requestId);
   } catch {
     return reply(503, { error: 'SERVICE_UNAVAILABLE' }, requestId);
   }

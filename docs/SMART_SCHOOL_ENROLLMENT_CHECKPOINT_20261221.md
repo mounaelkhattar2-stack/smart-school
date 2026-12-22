@@ -281,6 +281,13 @@ because the tables it references do not exist.
     2. Real attendance scan for each student reaching the LIVE website during an open `TCSF1` class slot (next open slot: **Wednesday `Mercredi` `08:00–09:00` GMT**, then `10:00–11:00`, `14:00–15:00`, `16:00–17:00`, `17:00–18:00`).
   - **Next action:** Complete wrong-finger & Wi-Fi off/on tests on `COM5`, then test real attendance scan at `Mercredi 08:00–09:00` GMT.
 
+- **Firmware & Edge UX update (2026-12-22 21:20 GMT):**
+  - `device-attendance` Edge Function deployed: returns `lessons` on `time` (for NVS timetable cache) and `student_first_name` on `attendance` (when template is mapped).
+  - Idle screen: Line 1 = GMT clock (`Mar 22/12 HH:MM`), Line 2 = cached TCSF1 class (`FRANCAIS 10h30`, `DEMAIN 08h00`, `<DAY> HHhMM`, or `PAS DE COURS`).
+  - Scan feedback: shows first name + `ENTREE OK` / `DEJA ENREGISTRE` / `VOIR DIRECTION` / `PAS DE COURS` / `INCONNU` / `EN ATTENTE`, returning to idle after 3 s.
+  - Active buzzer (`BUZZER_DRIVER_INSTALLED=1`, GPIO27) retains distinct patterns for success, duplicate, go to direction, unknown, and offline.
+  - GPIO33 short press cycles read-only `WIFI` -> `HORS LIGNE` pending count -> idle.
+
 ## Exact next steps
 
 1. Confirm the two stable student IDs in the actual environments without

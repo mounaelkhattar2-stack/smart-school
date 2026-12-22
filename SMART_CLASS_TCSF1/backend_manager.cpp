@@ -669,6 +669,109 @@ int BackendManager::postAuthenticatedFunction(const char *functionName,const cha
 #endif
 }
 
+namespace {
+int dayNameToWday(const char *day) {
+  if(!day) return -1;
+  if(!strcmp(day,"Dimanche")) return 0;
+  if(!strcmp(day,"Lundi")) return 1;
+  if(!strcmp(day,"Mardi")) return 2;
+  if(!strcmp(day,"Mercredi")) return 3;
+  if(!strcmp(day,"Jeudi")) return 4;
+  if(!strcmp(day,"Vendredi")) return 5;
+  if(!strcmp(day,"Samedi")) return 6;
+  return -1;
+}
+int parseHmMinutes(const char *hm) {
+  if(!hm||strlen(hm)<5||hm[2]!=':') return -1;
+  const int h=(hm[0]-'0')*10+(hm[1]-'0');
+  const int m=(hm[3]-'0')*10+(hm[4]-'0');
+  if(h<0||h>23||m<0||m>59) return -1;
+  return h*60+m;
+}
+void asciiUpperShort(const char *src, char *dst, size_t cap) {
+  size_t n=0;
+  for(const uint8_t *p=reinterpret_cast<const uint8_t*>(src?src:""); *p && n+1<cap; ) {
+    uint8_t a=*p++;
+    char ch=' ';
+    if(a<0x80) {
+      ch=(a>='a'&&a<='z')?(char)(a-32):((a>=0x20&&a<=0x7e)?(char)a:' ');
+    } else if(a==0xc3 && *p) {
+      uint8_t b=*p++;
+      if(b>=0x80&&b<=0x84||b>=0xa0&&b<=0xa4) ch='A';
+      else if(b==0x87||b==0xa7) ch='C';
+      else if(b>=0x88&&b<=0x8b||b>=0xa8&&b<=0xab) ch='E';
+      else if(b>=0x8c&&b<=0x8f||b>=0xac&&b<=0xaf) ch='I';
+      else if(b==0x94||b==0x96||b==0xb4||b==0xb6) ch='O';
+      else if(b>=0x99&&b<=0x9b||b>=0xb9&&b<=0xbb) ch='U';
+    }
+    if(ch!=' '||(n>0&&dst[n-1]!=' ')) dst[n++]=ch;
+  }
+  while(n>0&&dst[n-1]==' ') --n;
+  dst[n]='\0';
+}
+}
+
+bool BackendManager::formatIdleScheduleLine(uint32_t utcEpoch, char *out, size_t capacity) const {
+  if(!out||capacity<2) return false;
+  snprintf(out,capacity,"PAS DE COURS");
+  if(!utcEpoch) return false;
+  Preferences prefs;
+  if(!prefs.begin("backend_cfg",true)) return false;
+  const String cached=prefs.getString("timetable","");
+  prefs.end();
+  if(!cached.length()) return false;
+  const time_t epoch=utcEpoch;
+  struct tm nowTm{};
+  gmtime_r(&epoch,&nowTm);
+  const int nowWday=nowTm.tm_wday;
+  const int nowMin=nowTm.tm_hour*60+nowTm.tm_min;
+  static const char *dayLabels[]={"DIMANCHE","LUNDI","MARDI","MERCREDI","JEUDI","VENDREDI","SAMEDI"};
+
+  int bestOffset=99, bestStart=9999, bestEnd=9999;
+  char bestSubj[16]={};
+  bool bestCurrent=false;
+
+  int pos=0;
+  const int len=cached.length();
+  while(pos<len) {
+    int nl=cached.indexOf('\n',pos);
+    if(nl<0) nl=len;
+    String line=cached.substring(pos,nl);
+    pos=nl+1;
+    int p1=line.indexOf('|'), p2=line.indexOf('|',p1+1), p3=line.indexOf('|',p2+1);
+    if(p1<0||p2<0||p3<0) continue;
+    int wd=line.substring(0,p1).toInt();
+    int st=line.substring(p1+1,p2).toInt();
+    int en=line.substring(p2+1,p3).toInt();
+    String subj=line.substring(p3+1);
+    if(wd<0||wd>6||st<0||en<=st||!subj.length()) continue;
+    if(wd==nowWday && nowMin>=st && nowMin<en) {
+      bestOffset=0; bestStart=st; bestEnd=en; bestCurrent=true;
+      snprintf(bestSubj,sizeof(bestSubj),"%s",subj.c_str());
+      break;
+    }
+    int offset=(wd-nowWday+7)%7;
+    if(offset==0 && st<=nowMin) offset=7;
+    if(offset<bestOffset || (offset==bestOffset && st<bestStart)) {
+      bestOffset=offset; bestStart=st; bestEnd=en; bestCurrent=false;
+      snprintf(bestSubj,sizeof(bestSubj),"%s",subj.c_str());
+    }
+  }
+  if(bestOffset>7) return false;
+  if(bestOffset==0) {
+    const int t=bestCurrent?bestEnd:bestStart;
+    char shortSubj[10]={};
+    snprintf(shortSubj,sizeof(shortSubj),"%s",bestSubj);
+    snprintf(out,capacity,"%s %02dh%02d",shortSubj,t/60,t%60);
+  } else if(bestOffset==1) {
+    snprintf(out,capacity,"DEMAIN %02dh%02d",bestStart/60,bestStart%60);
+  } else {
+    const int targetWday=(nowWday+bestOffset)%7;
+    snprintf(out,capacity,"%s %02dh%02d",dayLabels[targetWday],bestStart/60,bestStart%60);
+  }
+  return true;
+}
+
 void BackendManager::synchronizeClock(RtcManager &clock) {
 #if !BACKEND_MODE_MOCK && SMART_DEVICE_CONFIGURED
   if(mode_!=ProviderMode::SUPABASE||!WiFi.isConnected()||static_cast<int32_t>(millis()-nextClockSyncAt_)<0)return;
@@ -682,6 +785,25 @@ void BackendManager::synchronizeClock(RtcManager &clock) {
      uuidPattern(version)&&saveConfigurationVersion(version)&&clock.synchronizeUtc(static_cast<uint32_t>(epoch->valuedouble))){
      configurationStale_=false;
     nextClockSyncAt_=millis()+21600000UL;
+    const cJSON *lessons=cJSON_GetObjectItemCaseSensitive(json,"lessons");
+    if(cJSON_IsArray(lessons)) {
+      String packed;
+      const cJSON *item=nullptr;
+      cJSON_ArrayForEach(item,lessons) {
+        int wd=dayNameToWday(textField(item,"day"));
+        int st=parseHmMinutes(textField(item,"start_time"));
+        int en=parseHmMinutes(textField(item,"end_time"));
+        char subj[12]={};
+        asciiUpperShort(textField(item,"subject_name"),subj,sizeof(subj));
+        if(wd>=0&&st>=0&&en>st&&subj[0]) {
+          packed+=String(wd)+"|"+String(st)+"|"+String(en)+"|"+String(subj)+"\n";
+        }
+      }
+      if(packed.length()) {
+        Preferences prefs;
+        if(prefs.begin("backend_cfg",false)) { prefs.putString("timetable",packed); prefs.end(); }
+      }
+    }
     Serial.println("Clock synchronized from authenticated backend UTC.");
   }
   cJSON_Delete(json);
@@ -725,10 +847,14 @@ bool BackendManager::syncPending(AttendanceReply &reply,bool force) {
     cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json,"durably_recorded"));
   if(!receipt||(!confirmed&&!duplicate&&!review&&!rejected)){cJSON_Delete(json);return false;}
   const char *previous=textField(json,"previous_status");
+  const char *firstName=textField(json,"student_first_name");
+  const char *msgKey=textField(json,"message_key");
   reply={confirmed?AttendanceResult::CONFIRMED:duplicate?AttendanceResult::DUPLICATE:review?AttendanceResult::REVIEW_REQUIRED:AttendanceResult::REJECTED,
     !strcmp(previous,"ABSENT")?PreviousLessonStatus::ABSENT:!strcmp(previous,"PRESENT")?PreviousLessonStatus::NO_ABSENCE:PreviousLessonStatus::UNKNOWN,
     confirmed?"PRESENCE CONFIRMEE":duplicate?"DEJA ENREGISTREE":review?"VOIR DIRECTION":"EVENEMENT REFUSE"};
   reply.accessReview=cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json,"access_review"));
+  snprintf(reply.studentFirstName,sizeof(reply.studentFirstName),"%s",firstName);
+  snprintf(reply.messageKey,sizeof(reply.messageKey),"%s",msgKey);
   const bool durablePermanentRejection=rejected && !review;
   cJSON_Delete(json);
   if(durablePermanentRejection) {

@@ -138,6 +138,7 @@ void Hardware::setLeds(bool green, bool red) {
 }
 
 bool Hardware::takeEnrollPress() { return enroll_.takePress(); }
+bool Hardware::takeReservedPress() { return reserved_.takePress(); }
 void Hardware::updateButtons() { enroll_.update(); reserved_.update(); }
 bool Hardware::enrollButtonDown() const { return digitalRead(ENROLL_BUTTON_PIN) == LOW; }
 bool Hardware::reservedButtonDown() const { return digitalRead(RESERVED_BUTTON_PIN) == LOW; }
