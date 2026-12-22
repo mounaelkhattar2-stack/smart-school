@@ -59,7 +59,7 @@ async function limitedJson(req: Request): Promise<Record<string, unknown>> {
 
 Deno.serve(async (req: Request) => {
   const requestId = crypto.randomUUID();
-  if (req.method === 'OPTIONS') return new Response('ok', { status: 204, headers: cors });
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
   if (req.method !== 'POST') return reply(405, { error: 'POST_REQUIRED' }, requestId);
   if (!url || !publicKey || !serviceKey) return reply(503, { error: 'SERVER_NOT_CONFIGURED' }, requestId);
   if (!(req.headers.get('content-type') || '').toLowerCase().split(';', 1)[0].trim().startsWith('application/json')) {

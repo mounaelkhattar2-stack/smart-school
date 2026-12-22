@@ -192,7 +192,8 @@ SELECT
   policyname = 'subjects_read'
     AND cmd = 'SELECT'
     AND 'authenticated'::name = ANY(roles)
-    AND position('private.current_role' IN COALESCE(qual, '')) > 0
+    AND (position('private.current_role' IN COALESCE(qual, '')) > 0
+      OR position('private."current_role"' IN COALESCE(qual, '')) > 0)
     AND position('DIRECTION' IN COALESCE(qual, '')) > 0
     AND position('TEACHER' IN COALESCE(qual, '')) > 0
     AND position('PARENT' IN COALESCE(qual, '')) > 0 AS matches_expected

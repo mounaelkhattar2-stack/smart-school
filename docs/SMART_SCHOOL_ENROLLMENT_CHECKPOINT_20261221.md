@@ -247,8 +247,10 @@ because the tables it references do not exist.
 - **Live Supabase (`dnkaxkxncgnrgijrmstx`) backup, migrations, Edge Functions, RLS:**
   - Verified backup saved locally (git-ignored): `data/backups/supabase-public-2026-12-22T12-16-55.828Z-e255be8d.json` (31 tables, 2167 rows, SHA-256 `82986ce27217bd583de61ad5d8c880dd60b802f34ef21a215618103bd9e341a3`).
   - Applied all 6 migrations transactionally: `20261220000100` through `20261220000600`.
-  - Deployed via cloud bundler (`--use-api`): `device-attendance` (`verify_jwt=true`), `fingerprint-enrollment` (`verify_jwt=true`), `parent-register-request` v3 (`verify_jwt=false`).
-  - Unauthenticated smoke test confirmed `device-attendance` and `fingerprint-enrollment` return HTTP `401`.
+  - Deployed via cloud bundler (`--use-api`): `device-attendance` (`verify_jwt=true`), `fingerprint-enrollment` v2 (`verify_jwt=true`, fixed HTTP 204 CORS preflight body bug), `parent-register-request` v3 (`verify_jwt=false`).
+  - Live checks passed: `fingerprint-enrollment` `OPTIONS` returns `204` with `ACAO: https://mounaelkhattar2-stack.github.io`; unauthenticated `POST` returns `401` on both device functions; `service_start_fingerprint_enrollment` fails closed with `STUDENT_NOT_ALLOWED`.
+  - Live GitHub Pages verified (`https://mounaelkhattar2-stack.github.io/smart-school/`): `/`, `/admin/`, `/teacher/`, `/parent/`, `/app.js`, `/enseignant.js`, `/parent.js`, `/supabase-config.js` all return HTTP `200` with new enrollment/cap/provenance code.
+  - `docs/SMART_SCHOOL_POST_MIGRATION_VERIFICATION.sql`: 26/26 PASS (fixed quoted `private."current_role"` check).
   - `tools/test-supabase-rls-db.mjs`: 11/11 PASS (PARENT, TEACHER, DIRECTION, private storage). All public tables have RLS enabled.
   - `fingerprint_pilot_students` remains **0 rows** (fail-closed) awaiting owner confirmation of live IDs.
 - **Device provisioned (`ESP32-TCSF1-DEV-01`):**
