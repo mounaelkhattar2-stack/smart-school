@@ -28,6 +28,7 @@ bool DisplayManager::begin() {
     wireStarted_ = Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
     if (!wireStarted_) { Serial.println("I2C init error GPIO21/22"); return false; }
     Wire.setClock(I2C_CLOCK_HZ);
+    Wire.setTimeOut(50);
   }
   for (uint8_t addr : I2C_LCD_CANDIDATES) {
     Wire.beginTransmission(addr);
@@ -46,7 +47,7 @@ void DisplayManager::scanBus() {
   for (uint8_t a=1; a<127; ++a) { Wire.beginTransmission(a); if (!Wire.endTransmission()) { Serial.printf("I2C 0x%02X\n",a); ++found; } }
   if (!found) Serial.println("I2C: aucun peripherique");
 }
-void DisplayManager::displayClear() { if (!ready_) return; lcd_->clear(); memset(rows_,0,sizeof(rows_)); for(uint8_t r=0;r<LCD_ROWS;++r)renderRow(r,true);state_=LCD_STARTUP; }
+void DisplayManager::displayClear() { if (!ready_) return; lcd_->begin(LCD_COLUMNS, LCD_ROWS); lcd_->backlight(); lcd_->clear(); memset(rows_,0,sizeof(rows_)); for(uint8_t r=0;r<LCD_ROWS;++r)renderRow(r,true);state_=LCD_STARTUP; }
 void DisplayManager::setText(uint8_t row,const char *s) { if(row>=LCD_ROWS)return; const char *value=s?s:""; if(!strcmp(text_[row],value))return; snprintf(text_[row],sizeof(text_[row]),"%s",value); offsets_[row]=0; renderRow(row,true); }
 void DisplayManager::renderRow(uint8_t row,bool force) {
   if(!ready_||!lcd_||row>=LCD_ROWS)return;

@@ -268,18 +268,18 @@ because the tables it references do not exist.
   3. Run physical enrollment (one finger each, 5 templates each) and full E2E chain test (duplicates, 6th attempt, wrong finger, Wi-Fi off then back on).
   4. Today's (`Mardi`, 2026-12-22) TCSF1 active attendance windows (Africa/Casablanca): `14:00–15:00`, `15:00–16:00`, `16:00–17:00`, `17:00–18:00`.
 
-- **Live pilot & ESP32 status (2026-12-22 14:57 Casablanca — owner unplugged USB to leave for school):**
-  - `fingerprint_pilot_students` populated with ONLY `ELV-TCSF1-01` (Mohamed Amin) and `ELV-TCSF1-02` (Yasser), `max_templates=5`, `enabled=true`. Confirmed `ELV-TCSF1-03` still returns `STUDENT_NOT_ALLOWED`.
-  - Fixed real-hardware first-boot bug (`db37a7a`): `prefs.begin("backend_enroll", false)` creates the empty namespace on a brand-new ESP32 (previously `true` returned `false` and locked enrollment in `STORAGE_BLOCKED`). HTTP TLS timeouts bumped to 5s/8s.
-  - One-time owner-authorized AS608 clear run (`templates=0`), production firmware re-flashed cleanly to `COM5` (`MAC fc:b4:67:f5:fe:64`).
-  - **`ELV-TCSF1-01` (Mohamed Amin) is 5/5 COMPLETE:** AS608 slots `1, 2, 3, 4, 5` mapped & reconciled in Supabase (`LIST` matched 5/5).
-  - **`ELV-TCSF1-02` (Yasser) currently has 1/5 mapped:** AS608 slot `6` completed (`2026-12-22T13:54`) before owner unplugged to skip Yasser. **ACTION NEEDED NEXT SESSION:** Confirm whether slot 6 holds Yasser's finger or the owner's finger before continuing Yasser's `2/5`–`5/5`.
-  - **Live failure/review proofs passed:** `FINGER_MISMATCH`, `SAME_FINGER_NOT_RECOGNIZED`, and `TEMPLATE_STATE_UNCERTAIN` review opened after reset and cleanly resolved (`SENSOR_VERIFIED_FREE`).
-  - **Live 6th-template refusal passed:** DB trigger raised `23514: A student cannot have more than 5 active fingerprint templates`; `service_start_fingerprint_enrollment` returned `MAX_TEMPLATES_REACHED` (`5/5`); `latest` reports `templates_remaining: 0`.
-  - **Live `device-attendance` proof:** Real ESP32 scans reached `public.device_scan_events` (slots 1/2/3 returned `NO_ACTIVE_LESSON` prior to 14:00 UTC; slot 6 returned `UNKNOWN_TEMPLATE` prior to mapping completion). Rolled-back Postgres transaction proof passed 6/6: `CONFIRMED` (`DEVICE_SUPABASE`), replay idempotency (`same_att: true`), duplicate same student (`ALREADY_RECORDED`), unknown slot (`UNKNOWN_TEMPLATE`), stale config (`CONFIGURATION_CHANGED_REVIEW`), and 6th-template trigger (`23514`).
-  - **All automated suites & live website checks passed:** `npm.cmd run check` (25/25), `check:ui:static` (8/8), `python tests/software_simulation.py` (33/33), `python tests/test_queue_recovery.py` (6/6), `tools/test-supabase-rls-db.mjs` (11/11), `docs/SMART_SCHOOL_POST_MIGRATION_VERIFICATION.sql` (26/26). Live GitHub Pages Chromium check (`390px` mobile & `1365px` desktop) passed 10/10 across `/`, `/admin/`, `/teacher/`, `/parent/`, `/change-password/` with 0 errors and 0 overflow; CORS preflight returns `204/200` with `ACAO: https://mounaelkhattar2-stack.github.io`.
-  - **Still to prove physically on next plug-in:** (1) Confirm ownership of AS608 slot 6 (`ELV-TCSF1-02`), (2) finish Yasser `2/5`–`5/5`, (3) run real finger → ESP32 → Supabase → live website check during an active TCSF1 lesson window (`14:00–18:00` UTC), including Wi-Fi off then back on and LCD nibble/wiring stability check (garbled LCD chars observed once before reset).
-  - **Old tracked `.sqlite` backup scan:** 9 `.sqlite` files scanned; 0 plaintext passwords and 0 API keys/JWTs/PEM keys found (only bcrypt password hashes in `users`/`parent_registration_requests`). New JSON backup & `secrets.h` are git-ignored.
+- **Live pilot & ESP32 status (2026-12-22 20:54 GMT / Casablanca):**
+  - **Both pilot students 5/5 COMPLETE & reconciled (`10/10`):**
+    - `ELV-TCSF1-01` (Mohamed Amin): AS608 slots `1, 2, 3, 4, 5`
+    - `ELV-TCSF1-02` (Yasser): AS608 slots `6, 7, 8, 9, 10` (slot 6 matched Yasser live before `2/5–5/5`)
+    - `LIST` confirmed 10/10 sensor-server match.
+  - **6th-template refusal confirmed for BOTH students:** `service_start_fingerprint_enrollment` returned `MAX_TEMPLATES_REACHED` (`5/5`) for both `ELV-TCSF1-01` and `ELV-TCSF1-02`.
+  - **LCD I2C fix compiled & uploaded to `COM5`:** `Wire.setTimeOut(50)` + `lcd_->begin()` in `displayClear()` (`display_manager.cpp`); ESP32 booted cleanly and synced backend UTC.
+  - **Timezone & DB backup scan:** Zero `+1` hardcodes in firmware/website/Edge Functions (`Africa/Casablanca` = GMT/UTC+0). All 24 tracked DB files + git history scanned: 0 JWTs/API keys/PEM keys/plaintext passwords (only bcrypt hashes).
+  - **What's left:**
+    1. Wrong-finger scan + Wi-Fi off/on offline queue recovery test.
+    2. Real attendance scan for each student reaching the LIVE website during an open `TCSF1` class slot (next open slot: **Wednesday `Mercredi` `08:00–09:00` GMT**, then `10:00–11:00`, `14:00–15:00`, `16:00–17:00`, `17:00–18:00`).
+  - **Next action:** Complete wrong-finger & Wi-Fi off/on tests on `COM5`, then test real attendance scan at `Mercredi 08:00–09:00` GMT.
 
 ## Exact next steps
 
