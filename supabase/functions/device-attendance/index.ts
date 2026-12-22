@@ -65,6 +65,9 @@ Deno.serve(async (req: Request) => {
     if (authError || !user) return reply(401, { error: 'INVALID_SESSION' }, requestId);
     const admin = createClient(url, serviceKey, options);
     if (action === 'time') {
+      const { data: profile, error: profileError } = await admin.from('profiles').select('id').eq('id', user.id).maybeSingle();
+      if (profileError) return reply(503, { error: 'LOOKUP_UNAVAILABLE' }, requestId);
+      if (profile) return reply(403, { error: 'DEVICE_NOT_AUTHORIZED' }, requestId);
       const { data, error } = await admin.rpc('service_get_device_time', { p_auth_user_id: user.id, p_device_id: device_id });
       if (error) return reply(error.code === '42501' ? 403 : 503, { error: error.code === '42501' ? 'DEVICE_NOT_AUTHORIZED' : 'TIME_UNAVAILABLE' }, requestId);
       return reply(data?.message_key === 'RATE_LIMITED' ? 429 : 200, data || { error: 'EMPTY_RECEIPT' }, requestId);

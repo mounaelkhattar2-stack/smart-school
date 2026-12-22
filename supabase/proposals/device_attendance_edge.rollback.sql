@@ -28,6 +28,11 @@ drop trigger if exists student_configuration_version on public.students;
 drop function if exists public.rotate_device_configuration_version();
 drop function if exists public.rotate_class_configuration_version();
 drop function if exists public.rotate_student_configuration_version();
+drop trigger if exists device_configuration_gate on public.registered_devices;
+drop trigger if exists device_configuration_gate on public.fingerprint_template_mappings;
+drop trigger if exists device_configuration_gate on public.students;
+drop trigger if exists device_configuration_gate on public.lessons;
+drop function if exists public.serialize_device_configuration_changes();
 drop function if exists public.service_submit_device_attendance(uuid,text,smallint,uuid,timestamptz,uuid);
 drop function if exists public.service_get_device_time(uuid,text);
 

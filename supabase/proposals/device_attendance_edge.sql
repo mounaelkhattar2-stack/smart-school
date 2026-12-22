@@ -74,6 +74,24 @@ begin
   end if;
   return new;
 end; $$;
+create or replace function public.serialize_device_configuration_changes()
+returns trigger language plpgsql security invoker set search_path = '' as $$
+begin
+  perform pg_catalog.pg_advisory_xact_lock(1935897196,1);
+  return null;
+end; $$;
+drop trigger if exists device_configuration_gate on public.registered_devices;
+create trigger device_configuration_gate before insert or update or delete on public.registered_devices
+for each statement execute function public.serialize_device_configuration_changes();
+drop trigger if exists device_configuration_gate on public.fingerprint_template_mappings;
+create trigger device_configuration_gate before insert or update or delete on public.fingerprint_template_mappings
+for each statement execute function public.serialize_device_configuration_changes();
+drop trigger if exists device_configuration_gate on public.students;
+create trigger device_configuration_gate before insert or update or delete on public.students
+for each statement execute function public.serialize_device_configuration_changes();
+drop trigger if exists device_configuration_gate on public.lessons;
+create trigger device_configuration_gate before insert or update or delete on public.lessons
+for each statement execute function public.serialize_device_configuration_changes();
 drop trigger if exists fingerprint_mapping_configuration_version on public.fingerprint_template_mappings;
 create trigger fingerprint_mapping_configuration_version
 after insert or update or delete on public.fingerprint_template_mappings
@@ -123,6 +141,7 @@ create or replace function public.service_get_device_time(p_auth_user_id uuid,p_
 returns jsonb language plpgsql security invoker set search_path = '' as $$
 declare d public.registered_devices%rowtype; now_at timestamptz := pg_catalog.clock_timestamp();
 begin
+  perform pg_catalog.pg_advisory_xact_lock(1935897196,1);
   select * into d from public.registered_devices where device_id=p_device_id and auth_user_id=p_auth_user_id
     and active and revoked_at is null for update;
   if not found then raise exception 'Device not authorized' using errcode='42501'; end if;
