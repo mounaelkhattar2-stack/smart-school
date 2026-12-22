@@ -134,7 +134,7 @@ static bool readBoundedCountField(const cJSON *json,const char *key,uint8_t &val
 static int postJson(const String &url,const char *authorization,const char *body,String &response) {
   if(!url.startsWith("https://")||!SMART_SUPABASE_ROOT_CA[0])return -1;
   WiFiClientSecure tls; tls.setCACert(SMART_SUPABASE_ROOT_CA);
-  HTTPClient http; http.setConnectTimeout(2500); http.setTimeout(3500); http.setReuse(false);
+  HTTPClient http; http.setConnectTimeout(5000); http.setTimeout(8000); http.setReuse(false);
   if(!http.begin(tls,url))return -1;
   http.addHeader("Content-Type","application/json");
   http.addHeader("apikey",SMART_SUPABASE_PUBLISHABLE_KEY);
@@ -166,7 +166,9 @@ bool BackendManager::loadEnrollmentState() {
   enrollmentState_={};
   enrollmentState_.phase=DeviceEnrollmentPhase::NONE;
   Preferences prefs;
-  if(!prefs.begin("backend_enroll",true))return false;
+  // Open read-write so a first boot creates the empty namespace without
+  // overwriting any existing state key; missing "state" simply means NONE.
+  if(!prefs.begin("backend_enroll",false))return false;
   if(!prefs.isKey("state")) { prefs.end(); return true; }
   StoredEnrollmentRecord record{};
   const bool read=prefs.getBytesLength("state")==sizeof(record)&&
