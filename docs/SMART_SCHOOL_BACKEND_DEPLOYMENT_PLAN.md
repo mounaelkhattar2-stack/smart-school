@@ -1,6 +1,12 @@
 # SMART SCHOOL staged backend deployment plan
 
-**Prepared instructions only. No production operation has been executed in this run.** The final mission authorizes the reviewed database, Edge Function, one inactive device account/registry row, and website release only after the exact project, migration history, backup and rollback checks pass. The physical ESP32 remains fully off-limits.
+## Current local correction status
+
+This plan contains historical release instructions. Production operations remain unapproved for this correction pass. Do not execute the commands below as part of local verification. Before any future release, review the current source and obtain separate approval for each production operation.
+
+The queue recovery procedure is in [Local queue recovery](SMART_SCHOOL_QUEUE_RECOVERY.md). The archive requires free device storage. Preserve existing queue data and do not reset or erase the device to resolve a full queue.
+
+**Preparation only. No production operation has been executed in this run.** Each production migration, Edge deployment, account or registry write, mapping change, website publication, commit, and push still needs explicit owner approval. The physical ESP32 remains fully off-limits.
 
 Each stage still stops when its safety preconditions fail. The approved scope does not include a fingerprint mapping, device activation, attendance test write, firmware upload, erase, reset or enrollment.
 
@@ -13,7 +19,7 @@ Each stage still stops when its safety preconditions fail. The approved scope do
 5. Prepare a reversible migration with one transaction owner and an explicit recovery script. Inspect the old hosted migration definition and compare it with the local migration before reconciling their filenames/history.
 6. After separate TEST authorization, rehearse migration, rollback, permissions, duplicate scans, revoked devices, old timestamps, and website role behavior in a disposable local environment using synthetic identities. Do not seed real student data into it.
 
-Local source corrections were applied and retested. The current TEST run has 32/32 Python checks passing, 23/23 Node checks passing, successful static Pages/browser/workflow checks, both firmware configurations compiling, and focused queue/Edge/rollback contract checks passing. A disposable PostgreSQL/Supabase emulator and Deno runtime remain unavailable. A live production metadata query was blocked by the platform safety reviewer because an earlier instruction explicitly prohibited production connections; no production write, deployment or account change was attempted.
+Historical verification for an earlier source snapshot recorded 32/32 Python checks, 23/23 Node checks, static Pages/browser/workflow checks, both firmware configurations compiling, and focused queue/Edge/rollback contract checks. Those results predate the final `20261220000100` and `20261220000200` migrations, the latest registration handler edit, and the current rollback cleanup. They do not validate those files. The TEST gate remains in force, and no tests or SQL rehearsals have run against this final set. Current read-only project metadata reports `ACTIVE_HEALTHY` with 15 applied migrations, latest `20261219151209_fingerprint_device_attendance`. No production migration, deployment, account, registry, mapping, website publication, commit, or push has occurred.
 
 **Command convention**
 
@@ -32,27 +38,25 @@ Purpose — add the scan timestamp and server transaction, remove direct device 
 
 Risk — a wrong permission change can interrupt website operations. ALTER/CREATE INDEX and row locks may wait on database traffic. An incorrect migration-history operation can cause old migrations to be replayed.
 
-1. Capture a new schema/permission/function snapshot and record the release file checksums. Save recovery material in a private location. The review metadata snapshot is useful evidence but is not a full backup.
-2. Confirm a usable database backup. The existing `tools/backup-supabase-public.mjs` exports public rows only. It does not provide a complete schema, grants, Auth, or Storage recovery. A schema dump is also needed. Backups can contain private data and must stay outside source control and ordinary reports.
-3. Read the hosted migration list and reconcile the old fingerprint migration version. Hosted history contains `20261219151209`; the local file is `20261216000100_fingerprint_device_attendance.sql`. If definitions are equivalent, align the local history carefully. Do not mark migrations applied without evidence or use include-all to force past the mismatch.
-4. Create a new local migration using the CLI. Put only the corrected, reviewed SQL in that new file. Include a short lock timeout and statement timeout. The chosen migration mechanism must own the transaction exactly once. The proposal contains no top-level BEGIN/COMMIT; the runner must own the transaction.
-5. Preview the pending list. It must contain only the intended new migration. Use `--skip-vault` so this operation does not update unrelated Vault values.
-6. Present the exact final migration, backup locations, recovery script, and project to the user. Confirm it remains within the final mission authorization; stop if any safety precondition fails.
-7. Apply once. Inspect migration history, function permissions, retained website policies, and new definitions through read-only queries. Check the separately authorized website test scope before enabling a device.
+1. Obtain a current schema and data backup at an approved private location. This prerequisite is unresolved: the older audit names two external SQL files, but they were not found in inspected OneDrive paths, so their hashes cannot be independently rechecked. `supabase/remote-schema-before-migration.sql` is 0 bytes and is not a backup. The historical public JSON snapshot and local SQLite files are not substitutes for a current schema and data backup.
+2. Current read-only migration history reports 15 applied migrations, latest `20261219151209_fingerprint_device_attendance`. The historical version-name discrepancy remains documented: hosted version `20261219151209` and local file `20261216000100_fingerprint_device_attendance.sql`; the prior audit reported identical contents. Recheck history and the exact pending list before any write. Do not rename, replay, or mark old migrations applied without evidence.
+3. The two prepared pending migrations are `supabase/migrations/20261220000100_device_attendance_edge.sql` (24,687 bytes, SHA256 `5EA0A6B177BF3AA5AB177F9226D4189AC39851625E90A34DAC4BF145C3CFDD18`) and `supabase/migrations/20261220000200_restrict_rls_auto_enable.sql` (366 bytes, SHA256 `98FCB84E6F1764C8B7C62FDDD1568AA67318CFE3AFB8E668309E16B314369B9A`). Both connection-free runner dry runs passed. They made no database connection and do not validate SQL execution. The runner accepts versioned SQL paths inside `supabase/migrations`; it rejects the proposal path.
+4. Keep the runner as the single transaction owner. It applies one migration per invocation, records that version transactionally, and requires `SUPABASE_URL`, `DATABASE_URL`, and `SUPABASE_DB_CA_CERT` in the protected local `.env`. Do not print or copy their values.
+5. Before any production write, present the exact two files and hashes, verified backup locations, current migration history, recovery script, and project. Stop until the owner explicitly approves applying these exact migrations.
+6. After approval only, apply `20261220000100_device_attendance_edge.sql` first and then `20261220000200_restrict_rls_auto_enable.sql`, using the migration runner once per file. Inspect migration history, function permissions, retained website policies, and new definitions through read-only queries. Keep device provisioning, mapping, deployment, and website publication separately gated.
 
-The planned commands are below. Backup paths must be fresh and protected. The dump command may require a working local container/tool runtime, which has not been exercised in this review.
+The local connection-free preflight commands are below. Both completed without opening a database connection. They are not SQL execution or rehearsal.
 
 ```powershell
-& $SupabaseCli migration list "--remote=$ProjectRef"
-& $SupabaseCli db dump "--remote=$ProjectRef" --schema public,private --file 'data/backups/APPROVED_RELEASE_schema.sql'
-& $SupabaseCli migration new device_attendance_edge
-& $SupabaseCli db push "--remote=$ProjectRef" --skip-vault --dry-run
+node tools/apply-supabase-migration.mjs supabase/migrations/20261220000100_device_attendance_edge.sql --dry-run
+node tools/apply-supabase-migration.mjs supabase/migrations/20261220000200_restrict_rls_auto_enable.sql --dry-run
 ```
 
-Only after the explicit database permission, the final write command would be run.
+These production commands are examples only. Do not run them until the owner explicitly approves both exact migration files and the backup/recovery preconditions are met. The runner applies each file in its own transaction.
 
 ```powershell
-& $SupabaseCli db push "--remote=$ProjectRef" --skip-vault
+node tools/apply-supabase-migration.mjs supabase/migrations/20261220000100_device_attendance_edge.sql
+node tools/apply-supabase-migration.mjs supabase/migrations/20261220000200_restrict_rls_auto_enable.sql
 ```
 
 Do not add `--include-seed`, `--include-roles`, or `--include-all`. If the preview includes another migration, stop and resolve it. Do not run the old data-import tools.
@@ -83,7 +87,7 @@ Purpose — install the local exact counts and teacher date filter, plus the new
 
 Risk — publishing the website affects all school users. A successful backend deployment does not publish the local JavaScript.
 
-The hosted Direction and teacher scripts were previously observed to differ from local source. The final mission authorizes the reviewed website commit/push and release once its target and release safety are verified. The current Pages workflow automatically deploys pushes to `supabase-migration` and runs tests. Approval for that push must therefore also cover the workflow's tests and deployment. Inspect the final diff and release output. The initial pilot should use the approved website version.
+The hosted Direction and teacher scripts were previously observed to differ from local source. Website publication still requires explicit owner approval. The current Pages workflow automatically runs tests, builds and deploys when `supabase-migration` is pushed, so any approved push includes those actions. Inspect the final diff and release output. The initial pilot should use the approved website version.
 
 **Stage 3. Device Auth account and registry**
 
@@ -95,7 +99,7 @@ Risk — a stolen device password can impersonate that terminal. A wrong class o
 2. Generate a unique strong password with an established secure random generator. Save it in the approved private credential location and ignored local `secrets.h`. Do not print it. Do not reuse a school user's account.
 3. Use a server-side Supabase Admin `createUser` call with the approved device email, generated password, and `email_confirm: true`. Do not use an invitation flow that sends email. Do not create a `profiles` row or store a school role in editable user metadata.
 4. Retain the returned Auth user UUID privately. Inspect whether any profile was created. The metadata inspected during review showed no custom Auth-user trigger, but check again before provisioning.
-5. Insert the registry row inactive. Its Auth user UUID must be unique and reference the account just created. Use the exact firmware device ID and live class ID.
+5. Insert the registry row with both `active=false` and `attendance_enabled=false`. The corrected migration defaults `attendance_enabled` to `true`, so set it explicitly to keep attendance disabled even if the device account is activated later. Its Auth user UUID must be unique and reference the account just created. Use the exact firmware device ID and live class ID.
 6. The corrected migration makes `credential_hash` nullable. Leave it NULL for Auth-managed device accounts. Never put the raw Auth password, a reusable device secret, or a fake hash into this legacy field.
 7. If Auth creation succeeds but registry insertion fails, leave the account unregistered. The Edge checks deny it. Report the partial result and resume safely. Do not silently delete or recreate accounts.
 
@@ -103,12 +107,14 @@ The future parameterized registry operation would have this shape after the lega
 
 ```sql
 INSERT INTO public.registered_devices
-  (device_id, name, credential_hash, active, class_id, auth_user_id, configuration_version)
+  (device_id, name, credential_hash, active, class_id, auth_user_id,
+   configuration_version, max_offline_seconds, attendance_enabled)
 VALUES
-  ($1, $2, NULL, false, $3, $4::uuid, gen_random_uuid());
+  ($1, $2, NULL, false, $3, $4::uuid, gen_random_uuid(), 432000, false);
 ```
 
 Bind values through the database client. The third value is NULL by design. Do not substitute account details into a saved report. Do not use an upsert that could overwrite an existing terminal.
+Bind `$1` to `ESP32-TCSF1-DEV-01`, `$2` to an approved device label, `$3` to the exact live `TCSF1` class ID, and `$4` to the UUID returned for the dedicated Auth account. The device ID is the registry primary key, `auth_user_id` is unique, and the class and Auth IDs are foreign keys. `created_at` uses its database default; `revoked_at` and `last_time_request_at` remain NULL. No fingerprint mapping is part of inactive provisioning.
 
 **Stage 4. Fingerprint-to-student mapping**
 
@@ -167,7 +173,7 @@ For a device problem after deployment, the preferred first response is to disabl
 5. If full structural reversal is necessary, first stop devices, capture the current state, enumerate affected rows/dependencies, and review a dedicated reversal migration. Restore exact approved definitions and reconcile migration history. Do not rerun all old migrations or restore a whole database over legitimate newer school records.
 6. Any correction or deletion of pilot attendance, any account deletion, any credential change, and any sensor/flash erasure is a separate authorization. Use the established school correction process where appropriate, keeping the original evidence.
 
-A local data-preserving rollback draft now exists at `supabase/proposals/device_attendance_edge.rollback.sql`. Its transaction ownership, attendance-preservation rule, and device-disable path passed the synthetic rehearsal. It still requires execution against a disposable PostgreSQL database before production use and does not restore the unsafe legacy direct-write policies.
+The local rollback draft at `supabase/proposals/device_attendance_edge.rollback.sql` was updated after the earlier rehearsal to remove four `device_configuration_gate` triggers and `serialize_device_configuration_changes()`. The prior rehearsal covered an older rollback draft. The updated file has not been replayed; any new rehearsal remains behind the literal TEST gate. Static review shows no attendance or receipt deletes, and the rollback does not restore the unsafe legacy direct-write policies.
 
 **Permissions required from the user**
 
@@ -195,4 +201,4 @@ No production permission is being inferred from approval of this report.
 - The device time response supplies `configuration_version`. The ESP32 must receive that response before it can queue a scan. A mapping, timetable, or active roster change rotates the version and old queued events are quarantined.
 - A prior absence or active hold returns `REVIEW_REQUIRED` and creates no new PRESENT row. Direction must authorize the exact future lesson and date; the next scan consumes that approval and records the attendance authorization.
 - A `NOT_RECORDED` row remains unchanged until Direction uses the append-only correction workflow.
-- The rollback draft is data preserving: it stops the route and retains receipts. It does not restore the old unsafe direct-write grants.
+- Static review of the rollback draft shows it stops the route and retains receipts. The updated trigger cleanup has not been rehearsed. It does not restore the old unsafe direct-write grants.
