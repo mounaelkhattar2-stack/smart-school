@@ -1,0 +1,15 @@
+# Private local mapping is intentionally excluded from Git.
+config/fingerprint-mappings.json
+firmware/BUILD.log
+
+# Private environment files and credentials
+**/.env
+**/.env.*
+!**/.env.example
+**/secrets.h
+**/secrets.local.h
+
+# Local build output
+website/dist/
+firmware/build/
+node_modules/

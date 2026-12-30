@@ -1,0 +1,19 @@
+project_id = "SMART_SCHOOL_TEST_REPLACE_WITH_NEW_REF"
+
+[api]
+enabled = true
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+major_version = 17
+
+[auth]
+enabled = true
+site_url = "http://127.0.0.1:5173"
+additional_redirect_urls = ["http://localhost:5173"]
+enable_signup = false
+
+[realtime]
+enabled = true

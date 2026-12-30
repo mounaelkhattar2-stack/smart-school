@@ -1,0 +1,10 @@
+{
+  "environment": "TEST EXAMPLE ONLY",
+  "device_id": "TEST-DEVICE-EXAMPLE-01",
+  "mapping_source": "Fictional example. Never use these slots as physical assignments.",
+  "enrollment_enabled": false,
+  "students": [
+    { "student_id": "TEST-STUDENT-EXAMPLE-A", "display_name": "Example Student A", "template_ids": [101, 102, 103, 104, 105] },
+    { "student_id": "TEST-STUDENT-EXAMPLE-B", "display_name": "Example Student B", "template_ids": [111, 112, 113, 114, 115] }
+  ]
+}

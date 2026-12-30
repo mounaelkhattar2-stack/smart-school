@@ -1,0 +1,2 @@
+# Test firmware local secrets are never committed.
+secrets.h

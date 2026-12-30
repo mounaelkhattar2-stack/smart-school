@@ -1,0 +1,6 @@
+# Build output, local environment files and dependencies
+/dist/
+node_modules/
+.env
+.env.*
+!.env.example
